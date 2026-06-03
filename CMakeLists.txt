@@ -22,6 +22,11 @@ endif()
 
 add_executable(opengl_project
     src/main.cpp
+    third_party/tinyobjloader/tiny_obj_loader.cc
+)
+
+target_include_directories(opengl_project PRIVATE
+    third_party/tinyobjloader
 )
 
 target_compile_definitions(opengl_project PRIVATE

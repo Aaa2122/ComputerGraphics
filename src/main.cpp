@@ -4,16 +4,25 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <vector>
+
+#include "tiny_obj_loader.h"
 
 namespace fs = std::filesystem;
 
 constexpr float kPi = 3.14159265358979323846f;
+
+struct Vec2 {
+    float x;
+    float y;
+};
 
 struct Vec3 {
     float x;
@@ -36,6 +45,11 @@ Vec3 operator*(Vec3 v, float s)
     return {v.x * s, v.y * s, v.z * s};
 }
 
+Vec3 operator*(Vec3 a, Vec3 b)
+{
+    return {a.x * b.x, a.y * b.y, a.z * b.z};
+}
+
 float dot(Vec3 a, Vec3 b)
 {
     return a.x * b.x + a.y * b.y + a.z * b.z;
@@ -54,7 +68,7 @@ Vec3 normalize(Vec3 v)
 {
     const float length = std::sqrt(dot(v, v));
     if (length <= 1e-6f) {
-        return {0.0f, 0.0f, 0.0f};
+        return {0.0f, 1.0f, 0.0f};
     }
     return v * (1.0f / length);
 }
@@ -279,82 +293,252 @@ void setMat4(GLuint program, const char* name, const Mat4& matrix)
     glUniformMatrix4fv(glGetUniformLocation(program, name), 1, GL_FALSE, matrix.data());
 }
 
+void setVec3(GLuint program, const char* name, Vec3 value)
+{
+    glUniform3f(glGetUniformLocation(program, name), value.x, value.y, value.z);
+}
+
+struct Vertex {
+    Vec3 position;
+    Vec3 normal;
+    Vec2 texcoord;
+};
+
+struct Material {
+    Vec3 ambient;
+    Vec3 diffuse;
+    Vec3 specular;
+    float shininess;
+};
+
+struct DrawRange {
+    GLint first;
+    GLsizei count;
+    int materialIndex;
+};
+
 struct Mesh {
     GLuint vao = 0;
     GLuint vbo = 0;
     GLsizei vertexCount = 0;
+    std::vector<DrawRange> ranges;
+    std::vector<Material> materials;
 };
 
-Mesh createCubeMesh()
+Material defaultMaterial()
 {
-    const std::array<float, 216> vertices = {
-        // position           // color
-        -1.0f, -1.0f,  1.0f,  0.95f, 0.35f, 0.25f,
-         1.0f, -1.0f,  1.0f,  0.95f, 0.35f, 0.25f,
-         1.0f,  1.0f,  1.0f,  0.95f, 0.35f, 0.25f,
-         1.0f,  1.0f,  1.0f,  0.95f, 0.35f, 0.25f,
-        -1.0f,  1.0f,  1.0f,  0.95f, 0.35f, 0.25f,
-        -1.0f, -1.0f,  1.0f,  0.95f, 0.35f, 0.25f,
-
-        -1.0f, -1.0f, -1.0f,  0.25f, 0.55f, 0.95f,
-        -1.0f,  1.0f, -1.0f,  0.25f, 0.55f, 0.95f,
-         1.0f,  1.0f, -1.0f,  0.25f, 0.55f, 0.95f,
-         1.0f,  1.0f, -1.0f,  0.25f, 0.55f, 0.95f,
-         1.0f, -1.0f, -1.0f,  0.25f, 0.55f, 0.95f,
-        -1.0f, -1.0f, -1.0f,  0.25f, 0.55f, 0.95f,
-
-        -1.0f,  1.0f,  1.0f,  0.35f, 0.85f, 0.45f,
-         1.0f,  1.0f,  1.0f,  0.35f, 0.85f, 0.45f,
-         1.0f,  1.0f, -1.0f,  0.35f, 0.85f, 0.45f,
-         1.0f,  1.0f, -1.0f,  0.35f, 0.85f, 0.45f,
-        -1.0f,  1.0f, -1.0f,  0.35f, 0.85f, 0.45f,
-        -1.0f,  1.0f,  1.0f,  0.35f, 0.85f, 0.45f,
-
-        -1.0f, -1.0f,  1.0f,  0.92f, 0.80f, 0.25f,
-        -1.0f, -1.0f, -1.0f,  0.92f, 0.80f, 0.25f,
-         1.0f, -1.0f, -1.0f,  0.92f, 0.80f, 0.25f,
-         1.0f, -1.0f, -1.0f,  0.92f, 0.80f, 0.25f,
-         1.0f, -1.0f,  1.0f,  0.92f, 0.80f, 0.25f,
-        -1.0f, -1.0f,  1.0f,  0.92f, 0.80f, 0.25f,
-
-         1.0f, -1.0f,  1.0f,  0.80f, 0.40f, 0.90f,
-         1.0f, -1.0f, -1.0f,  0.80f, 0.40f, 0.90f,
-         1.0f,  1.0f, -1.0f,  0.80f, 0.40f, 0.90f,
-         1.0f,  1.0f, -1.0f,  0.80f, 0.40f, 0.90f,
-         1.0f,  1.0f,  1.0f,  0.80f, 0.40f, 0.90f,
-         1.0f, -1.0f,  1.0f,  0.80f, 0.40f, 0.90f,
-
-        -1.0f, -1.0f,  1.0f,  0.20f, 0.80f, 0.85f,
-        -1.0f,  1.0f,  1.0f,  0.20f, 0.80f, 0.85f,
-        -1.0f,  1.0f, -1.0f,  0.20f, 0.80f, 0.85f,
-        -1.0f,  1.0f, -1.0f,  0.20f, 0.80f, 0.85f,
-        -1.0f, -1.0f, -1.0f,  0.20f, 0.80f, 0.85f,
-        -1.0f, -1.0f,  1.0f,  0.20f, 0.80f, 0.85f,
+    return {
+        {0.08f, 0.08f, 0.08f},
+        {1.0f, 1.0f, 1.0f},
+        {0.3f, 0.3f, 0.3f},
+        32.0f,
     };
+}
+
+Mesh createGpuMesh(const std::vector<Vertex>& vertices, std::vector<DrawRange> ranges, std::vector<Material> materials)
+{
+    if (vertices.empty()) {
+        throw std::runtime_error("Cannot create an empty mesh");
+    }
+    if (materials.empty()) {
+        materials.push_back(defaultMaterial());
+    }
+    if (ranges.empty()) {
+        ranges.push_back({0, static_cast<GLsizei>(vertices.size()), 0});
+    }
 
     Mesh mesh{};
-    mesh.vertexCount = static_cast<GLsizei>(vertices.size() / 6);
+    mesh.vertexCount = static_cast<GLsizei>(vertices.size());
+    mesh.ranges = std::move(ranges);
+    mesh.materials = std::move(materials);
 
     glGenVertexArrays(1, &mesh.vao);
     glGenBuffers(1, &mesh.vbo);
 
     glBindVertexArray(mesh.vao);
     glBindBuffer(GL_ARRAY_BUFFER, mesh.vbo);
-    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertices.size() * sizeof(float)), vertices.data(), GL_STATIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertices.size() * sizeof(Vertex)), vertices.data(), GL_STATIC_DRAW);
 
     glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), nullptr);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(offsetof(Vertex, position)));
     glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), reinterpret_cast<void*>(3 * sizeof(float)));
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(offsetof(Vertex, normal)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(offsetof(Vertex, texcoord)));
 
     glBindVertexArray(0);
     return mesh;
+}
+
+void addQuad(std::vector<Vertex>& vertices, Vec3 a, Vec3 b, Vec3 c, Vec3 d, Vec3 normal)
+{
+    const Vec2 uv0{0.0f, 0.0f};
+    const Vec2 uv1{1.0f, 0.0f};
+    const Vec2 uv2{1.0f, 1.0f};
+    const Vec2 uv3{0.0f, 1.0f};
+
+    vertices.push_back({a, normal, uv0});
+    vertices.push_back({b, normal, uv1});
+    vertices.push_back({c, normal, uv2});
+    vertices.push_back({c, normal, uv2});
+    vertices.push_back({d, normal, uv3});
+    vertices.push_back({a, normal, uv0});
+}
+
+Mesh createCubeMesh()
+{
+    std::vector<Vertex> vertices;
+    vertices.reserve(36);
+
+    const Vec3 p000{-1.0f, -1.0f, -1.0f};
+    const Vec3 p001{-1.0f, -1.0f,  1.0f};
+    const Vec3 p010{-1.0f,  1.0f, -1.0f};
+    const Vec3 p011{-1.0f,  1.0f,  1.0f};
+    const Vec3 p100{ 1.0f, -1.0f, -1.0f};
+    const Vec3 p101{ 1.0f, -1.0f,  1.0f};
+    const Vec3 p110{ 1.0f,  1.0f, -1.0f};
+    const Vec3 p111{ 1.0f,  1.0f,  1.0f};
+
+    addQuad(vertices, p001, p101, p111, p011, {0.0f, 0.0f, 1.0f});
+    addQuad(vertices, p100, p000, p010, p110, {0.0f, 0.0f, -1.0f});
+    addQuad(vertices, p011, p111, p110, p010, {0.0f, 1.0f, 0.0f});
+    addQuad(vertices, p000, p100, p101, p001, {0.0f, -1.0f, 0.0f});
+    addQuad(vertices, p101, p100, p110, p111, {1.0f, 0.0f, 0.0f});
+    addQuad(vertices, p000, p001, p011, p010, {-1.0f, 0.0f, 0.0f});
+
+    std::vector<Material> materials = {defaultMaterial()};
+    return createGpuMesh(vertices, {}, materials);
+}
+
+Vec3 readTinyVec3(const tinyobj::real_t values[3])
+{
+    return {
+        static_cast<float>(values[0]),
+        static_cast<float>(values[1]),
+        static_cast<float>(values[2]),
+    };
+}
+
+Mesh loadObjModel(const fs::path& objPath)
+{
+    tinyobj::ObjReaderConfig config;
+    config.triangulate = true;
+
+    tinyobj::ObjReader reader;
+    if (!reader.ParseFromFile(pathString(objPath), config)) {
+        throw std::runtime_error("OBJ load failed: " + reader.Error());
+    }
+    if (!reader.Warning().empty()) {
+        std::cerr << "TinyOBJLoader warning: " << reader.Warning() << '\n';
+    }
+
+    const tinyobj::attrib_t& attrib = reader.GetAttrib();
+    const std::vector<tinyobj::shape_t>& shapes = reader.GetShapes();
+    const std::vector<tinyobj::material_t>& tinyMaterials = reader.GetMaterials();
+
+    std::vector<Material> materials;
+    if (tinyMaterials.empty()) {
+        materials.push_back(defaultMaterial());
+    } else {
+        materials.reserve(tinyMaterials.size());
+        for (const tinyobj::material_t& material : tinyMaterials) {
+            materials.push_back({
+                readTinyVec3(material.ambient),
+                readTinyVec3(material.diffuse),
+                readTinyVec3(material.specular),
+                std::max(static_cast<float>(material.shininess), 1.0f),
+            });
+        }
+    }
+
+    std::vector<Vertex> vertices;
+    std::vector<DrawRange> ranges;
+
+    for (const tinyobj::shape_t& shape : shapes) {
+        std::size_t indexOffset = 0;
+        for (std::size_t faceIndex = 0; faceIndex < shape.mesh.num_face_vertices.size(); ++faceIndex) {
+            const int faceVertexCount = shape.mesh.num_face_vertices[faceIndex];
+            if (faceVertexCount != 3) {
+                indexOffset += static_cast<std::size_t>(faceVertexCount);
+                continue;
+            }
+
+            int materialIndex = 0;
+            if (!shape.mesh.material_ids.empty()) {
+                materialIndex = shape.mesh.material_ids[faceIndex];
+                if (materialIndex < 0 || materialIndex >= static_cast<int>(materials.size())) {
+                    materialIndex = 0;
+                }
+            }
+
+            std::array<Vertex, 3> face{};
+            std::array<bool, 3> hasNormal{};
+            for (int v = 0; v < 3; ++v) {
+                const tinyobj::index_t index = shape.mesh.indices[indexOffset + static_cast<std::size_t>(v)];
+                Vertex vertex{};
+
+                if (index.vertex_index >= 0) {
+                    const int base = 3 * index.vertex_index;
+                    vertex.position = {
+                        attrib.vertices[base + 0],
+                        attrib.vertices[base + 1],
+                        attrib.vertices[base + 2],
+                    };
+                }
+
+                if (index.normal_index >= 0) {
+                    const int base = 3 * index.normal_index;
+                    vertex.normal = {
+                        attrib.normals[base + 0],
+                        attrib.normals[base + 1],
+                        attrib.normals[base + 2],
+                    };
+                    hasNormal[v] = true;
+                }
+
+                if (index.texcoord_index >= 0) {
+                    const int base = 2 * index.texcoord_index;
+                    vertex.texcoord = {
+                        attrib.texcoords[base + 0],
+                        attrib.texcoords[base + 1],
+                    };
+                }
+
+                face[v] = vertex;
+            }
+
+            const Vec3 faceNormal = normalize(cross(face[1].position - face[0].position, face[2].position - face[0].position));
+            const GLint first = static_cast<GLint>(vertices.size());
+            for (int v = 0; v < 3; ++v) {
+                if (!hasNormal[v]) {
+                    face[v].normal = faceNormal;
+                }
+                vertices.push_back(face[v]);
+            }
+
+            if (ranges.empty() || ranges.back().materialIndex != materialIndex || ranges.back().first + ranges.back().count != first) {
+                ranges.push_back({first, 0, materialIndex});
+            }
+            ranges.back().count += 3;
+            indexOffset += 3;
+        }
+    }
+
+    return createGpuMesh(vertices, ranges, materials);
+}
+
+void destroyMesh(Mesh& mesh)
+{
+    glDeleteVertexArrays(1, &mesh.vao);
+    glDeleteBuffers(1, &mesh.vbo);
+    mesh = {};
 }
 
 struct Object {
     Vec3 position;
     Vec3 rotation;
     Vec3 scale;
+    Vec3 tint;
 };
 
 struct AppState {
@@ -424,7 +608,7 @@ void keyCallback(GLFWwindow* window, int key, int, int action, int)
     }
 }
 
-void drawObject(GLuint program, const Mesh& mesh, const Mat4& viewProjection, const Object& object)
+void drawMesh(GLuint program, const Mesh& mesh, const Mat4& viewProjection, const Object& object)
 {
     const Mat4 world = buildWorld(object.position, object.rotation, object.scale);
     const Mat4 mvp = viewProjection * world;
@@ -432,7 +616,11 @@ void drawObject(GLuint program, const Mesh& mesh, const Mat4& viewProjection, co
     setMat4(program, "uMvp", mvp);
 
     glBindVertexArray(mesh.vao);
-    glDrawArrays(GL_TRIANGLES, 0, mesh.vertexCount);
+    for (const DrawRange& range : mesh.ranges) {
+        const Material& material = mesh.materials[static_cast<std::size_t>(range.materialIndex)];
+        setVec3(program, "uColor", material.diffuse * object.tint);
+        glDrawArrays(GL_TRIANGLES, range.first, range.count);
+    }
 }
 
 int main(int argc, char** argv)
@@ -451,7 +639,7 @@ int main(int argc, char** argv)
         glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
         glfwWindowHint(GLFW_VISIBLE, smokeTest ? GLFW_FALSE : GLFW_TRUE);
 
-        GLFWwindow* window = glfwCreateWindow(960, 540, "Projet OpenGL - etape 2", nullptr, nullptr);
+        GLFWwindow* window = glfwCreateWindow(960, 540, "Projet OpenGL - etape 3", nullptr, nullptr);
         if (!window) {
             glfwTerminate();
             throw std::runtime_error("Window creation failed");
@@ -479,16 +667,17 @@ int main(int argc, char** argv)
         const GLuint program = createProgram(
             findResource("shaders/basic.vert"),
             findResource("shaders/basic.frag"));
-        const Mesh cube = createCubeMesh();
+        Mesh cube = createCubeMesh();
+        Mesh crystal = loadObjModel(findResource("assets/models/crystal.obj"));
 
-        const std::array<Object, 4> objects = {
-            Object{{-3.0f, 0.0f, 0.0f}, {0.0f, 0.4f, 0.0f}, {0.9f, 1.4f, 0.9f}},
-            Object{{0.0f, 0.0f, 0.0f}, {0.2f, 0.0f, 0.0f}, {1.3f, 0.6f, 1.1f}},
-            Object{{2.8f, 0.0f, -1.2f}, {0.0f, 0.6f, 0.3f}, {0.8f, 0.8f, 1.6f}},
-            Object{{0.0f, -1.5f, 0.0f}, {0.0f, 0.0f, 0.0f}, {5.5f, 0.12f, 4.0f}},
+        const std::array<Object, 4> cubeObjects = {
+            Object{{-3.1f, 0.0f, 0.0f}, {0.0f, 0.4f, 0.0f}, {0.7f, 1.2f, 0.7f}, {0.95f, 0.45f, 0.30f}},
+            Object{{3.0f, 0.0f, -1.2f}, {0.0f, 0.6f, 0.3f}, {0.7f, 0.7f, 1.4f}, {0.30f, 0.65f, 0.95f}},
+            Object{{0.0f, -1.5f, 0.0f}, {0.0f, 0.0f, 0.0f}, {5.5f, 0.12f, 4.0f}, {0.28f, 0.34f, 0.32f}},
+            Object{{0.0f, 1.5f, -2.6f}, {0.0f, 0.0f, 0.0f}, {0.25f, 0.25f, 0.25f}, {1.0f, 0.92f, 0.55f}},
         };
 
-        std::cout << "Projet OpenGL - etape 2: scene 3D + camera orbitale\n";
+        std::cout << "Projet OpenGL - etape 3: chargement OBJ avec TinyOBJLoader\n";
         std::cout << "Controls: left mouse = orbit, wheel = zoom, R = reset, Esc = quit\n";
 
         do {
@@ -510,13 +699,21 @@ int main(int argc, char** argv)
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
             glUseProgram(program);
-            for (std::size_t i = 0; i < objects.size(); ++i) {
-                Object object = objects[i];
-                if (i < 3) {
-                    object.rotation.y += time * (0.35f + static_cast<float>(i) * 0.15f);
+            for (std::size_t i = 0; i < cubeObjects.size(); ++i) {
+                Object object = cubeObjects[i];
+                if (i < 2) {
+                    object.rotation.y += time * (0.35f + static_cast<float>(i) * 0.20f);
                 }
-                drawObject(program, cube, viewProjection, object);
+                drawMesh(program, cube, viewProjection, object);
             }
+
+            const Object crystalObject{
+                {0.0f, 0.1f, 0.0f},
+                {0.15f, time * 0.55f, 0.0f},
+                {1.35f, 1.35f, 1.35f},
+                {1.0f, 1.0f, 1.0f},
+            };
+            drawMesh(program, crystal, viewProjection, crystalObject);
 
             glfwSwapBuffers(window);
             glfwPollEvents();
@@ -526,8 +723,8 @@ int main(int argc, char** argv)
             }
         } while (!glfwWindowShouldClose(window));
 
-        glDeleteVertexArrays(1, &cube.vao);
-        glDeleteBuffers(1, &cube.vbo);
+        destroyMesh(crystal);
+        destroyMesh(cube);
         glDeleteProgram(program);
         glfwDestroyWindow(window);
         glfwTerminate();
