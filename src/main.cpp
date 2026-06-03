@@ -751,6 +751,101 @@ void destroyMesh(Mesh& mesh)
     mesh = {};
 }
 
+struct Framebuffer {
+    GLuint fbo = 0;
+    GLuint colorTexture = 0;
+    GLuint depthRenderbuffer = 0;
+    int width = 0;
+    int height = 0;
+};
+
+Framebuffer createFramebuffer(int width, int height)
+{
+    Framebuffer framebuffer{};
+    framebuffer.width = std::max(width, 1);
+    framebuffer.height = std::max(height, 1);
+
+    glGenFramebuffers(1, &framebuffer.fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer.fbo);
+
+    glGenTextures(1, &framebuffer.colorTexture);
+    glBindTexture(GL_TEXTURE_2D, framebuffer.colorTexture);
+    glTexImage2D(
+        GL_TEXTURE_2D,
+        0,
+        GL_RGBA16F,
+        framebuffer.width,
+        framebuffer.height,
+        0,
+        GL_RGBA,
+        GL_FLOAT,
+        nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, framebuffer.colorTexture, 0);
+
+    glGenRenderbuffers(1, &framebuffer.depthRenderbuffer);
+    glBindRenderbuffer(GL_RENDERBUFFER, framebuffer.depthRenderbuffer);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, framebuffer.width, framebuffer.height);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, framebuffer.depthRenderbuffer);
+
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        throw std::runtime_error("Offscreen framebuffer is incomplete");
+    }
+
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    return framebuffer;
+}
+
+void destroyFramebuffer(Framebuffer& framebuffer)
+{
+    glDeleteRenderbuffers(1, &framebuffer.depthRenderbuffer);
+    glDeleteTextures(1, &framebuffer.colorTexture);
+    glDeleteFramebuffers(1, &framebuffer.fbo);
+    framebuffer = {};
+}
+
+struct ScreenQuad {
+    GLuint vao = 0;
+    GLuint vbo = 0;
+};
+
+ScreenQuad createScreenQuad()
+{
+    const std::array<float, 24> vertices = {
+        -1.0f, -1.0f, 0.0f, 0.0f,
+         1.0f, -1.0f, 1.0f, 0.0f,
+         1.0f,  1.0f, 1.0f, 1.0f,
+         1.0f,  1.0f, 1.0f, 1.0f,
+        -1.0f,  1.0f, 0.0f, 1.0f,
+        -1.0f, -1.0f, 0.0f, 0.0f,
+    };
+
+    ScreenQuad quad{};
+    glGenVertexArrays(1, &quad.vao);
+    glGenBuffers(1, &quad.vbo);
+
+    glBindVertexArray(quad.vao);
+    glBindBuffer(GL_ARRAY_BUFFER, quad.vbo);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertices.size() * sizeof(float)), vertices.data(), GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), nullptr);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void*>(2 * sizeof(float)));
+    glBindVertexArray(0);
+
+    return quad;
+}
+
+void destroyScreenQuad(ScreenQuad& quad)
+{
+    glDeleteVertexArrays(1, &quad.vao);
+    glDeleteBuffers(1, &quad.vbo);
+    quad = {};
+}
+
 struct Object {
     Vec3 position;
     Vec3 rotation;
@@ -762,6 +857,7 @@ struct AppState {
     float yaw = 0.7f;
     float pitch = 0.35f;
     float radius = 9.0f;
+    int postMode = 0;
     bool dragging = false;
     double lastMouseX = 0.0;
     double lastMouseY = 0.0;
@@ -822,6 +918,8 @@ void keyCallback(GLFWwindow* window, int key, int, int action, int)
         glfwSetWindowShouldClose(window, GLFW_TRUE);
     } else if (key == GLFW_KEY_R) {
         *state = AppState{};
+    } else if (key == GLFW_KEY_P) {
+        state->postMode = (state->postMode + 1) % 3;
     }
 }
 
@@ -868,7 +966,7 @@ int main(int argc, char** argv)
         glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
         glfwWindowHint(GLFW_VISIBLE, smokeTest ? GLFW_FALSE : GLFW_TRUE);
 
-        GLFWwindow* window = glfwCreateWindow(960, 540, "Projet OpenGL - etape 4", nullptr, nullptr);
+        GLFWwindow* window = glfwCreateWindow(960, 540, "Projet OpenGL - etape 5", nullptr, nullptr);
         if (!window) {
             glfwTerminate();
             throw std::runtime_error("Window creation failed");
@@ -899,8 +997,16 @@ int main(int argc, char** argv)
         glUseProgram(program);
         glUniform1i(glGetUniformLocation(program, "uDiffuseTexture"), 0);
 
+        const GLuint screenProgram = createProgram(
+            findResource("shaders/screen.vert"),
+            findResource("shaders/screen.frag"));
+        glUseProgram(screenProgram);
+        glUniform1i(glGetUniformLocation(screenProgram, "uSceneTexture"), 0);
+
         Mesh cube = createCubeMesh();
         Mesh crystal = loadObjModel(findResource("assets/models/crystal.obj"));
+        ScreenQuad screenQuad = createScreenQuad();
+        Framebuffer sceneFramebuffer = createFramebuffer(960, 540);
 
         const Vec3 lightPosition{0.0f, 1.5f, -2.6f};
         const std::array<Object, 4> cubeObjects = {
@@ -910,17 +1016,22 @@ int main(int argc, char** argv)
             Object{lightPosition, {0.0f, 0.0f, 0.0f}, {0.25f, 0.25f, 0.25f}, {1.0f, 0.92f, 0.55f}},
         };
 
-        std::cout << "Projet OpenGL - etape 4: Phong + materiaux MTL + texture diffuse\n";
-        std::cout << "Controls: left mouse = orbit, wheel = zoom, R = reset, Esc = quit\n";
+        std::cout << "Projet OpenGL - etape 5: FBO + post-process + gamma\n";
+        std::cout << "Controls: left mouse = orbit, wheel = zoom, P = post-process, R = reset, Esc = quit\n";
 
         do {
             int width = 0;
             int height = 0;
             glfwGetFramebufferSize(window, &width, &height);
             height = std::max(height, 1);
-            glViewport(0, 0, width, height);
+            width = std::max(width, 1);
 
-            const float aspect = static_cast<float>(std::max(width, 1)) / static_cast<float>(height);
+            if (sceneFramebuffer.width != width || sceneFramebuffer.height != height) {
+                destroyFramebuffer(sceneFramebuffer);
+                sceneFramebuffer = createFramebuffer(width, height);
+            }
+
+            const float aspect = static_cast<float>(width) / static_cast<float>(height);
             const Vec3 eye = cameraPosition(state);
             const Mat4 view = lookAt(eye, {0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f});
             const Mat4 projection = perspective(60.0f * kPi / 180.0f, aspect, 0.1f, 100.0f);
@@ -928,6 +1039,9 @@ int main(int argc, char** argv)
 
             const float time = static_cast<float>(glfwGetTime());
 
+            glBindFramebuffer(GL_FRAMEBUFFER, sceneFramebuffer.fbo);
+            glViewport(0, 0, sceneFramebuffer.width, sceneFramebuffer.height);
+            glEnable(GL_DEPTH_TEST);
             glClearColor(0.05f, 0.055f, 0.065f, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
@@ -952,6 +1066,19 @@ int main(int argc, char** argv)
             };
             drawMesh(program, crystal, viewProjection, crystalObject);
 
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glViewport(0, 0, width, height);
+            glDisable(GL_DEPTH_TEST);
+            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+
+            glUseProgram(screenProgram);
+            glUniform1i(glGetUniformLocation(screenProgram, "uPostMode"), state.postMode);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, sceneFramebuffer.colorTexture);
+            glBindVertexArray(screenQuad.vao);
+            glDrawArrays(GL_TRIANGLES, 0, 6);
+
             glfwSwapBuffers(window);
             glfwPollEvents();
 
@@ -960,8 +1087,11 @@ int main(int argc, char** argv)
             }
         } while (!glfwWindowShouldClose(window));
 
+        destroyFramebuffer(sceneFramebuffer);
+        destroyScreenQuad(screenQuad);
         destroyMesh(crystal);
         destroyMesh(cube);
+        glDeleteProgram(screenProgram);
         glDeleteProgram(program);
         glfwDestroyWindow(window);
         glfwTerminate();
