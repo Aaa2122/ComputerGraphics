@@ -5,9 +5,11 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -75,6 +77,15 @@ Vec3 normalize(Vec3 v)
 
 struct Mat4 {
     std::array<float, 16> m{};
+
+    const float* data() const
+    {
+        return m.data();
+    }
+};
+
+struct Mat3 {
+    std::array<float, 9> m{};
 
     const float* data() const
     {
@@ -203,6 +214,82 @@ Mat4 buildWorld(Vec3 position, Vec3 rotation, Vec3 objectScale)
     return translation(position) * r * scale(objectScale);
 }
 
+Mat3 mat3FromMat4(const Mat4& matrix)
+{
+    Mat3 result{};
+    result.m[0] = matrix.m[0];
+    result.m[1] = matrix.m[1];
+    result.m[2] = matrix.m[2];
+    result.m[3] = matrix.m[4];
+    result.m[4] = matrix.m[5];
+    result.m[5] = matrix.m[6];
+    result.m[6] = matrix.m[8];
+    result.m[7] = matrix.m[9];
+    result.m[8] = matrix.m[10];
+    return result;
+}
+
+Mat3 transpose(const Mat3& matrix)
+{
+    Mat3 result{};
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            result.m[col * 3 + row] = matrix.m[row * 3 + col];
+        }
+    }
+    return result;
+}
+
+Mat3 inverse(const Mat3& matrix)
+{
+    const float a = matrix.m[0];
+    const float b = matrix.m[3];
+    const float c = matrix.m[6];
+    const float d = matrix.m[1];
+    const float e = matrix.m[4];
+    const float f = matrix.m[7];
+    const float g = matrix.m[2];
+    const float h = matrix.m[5];
+    const float i = matrix.m[8];
+
+    const float coA = e * i - f * h;
+    const float coB = -(d * i - f * g);
+    const float coC = d * h - e * g;
+    const float coD = -(b * i - c * h);
+    const float coE = a * i - c * g;
+    const float coF = -(a * h - b * g);
+    const float coG = b * f - c * e;
+    const float coH = -(a * f - c * d);
+    const float coI = a * e - b * d;
+
+    const float determinant = a * coA + b * coB + c * coC;
+    if (std::fabs(determinant) < 1e-8f) {
+        Mat3 fallback{};
+        fallback.m[0] = 1.0f;
+        fallback.m[4] = 1.0f;
+        fallback.m[8] = 1.0f;
+        return fallback;
+    }
+
+    const float invDet = 1.0f / determinant;
+    Mat3 result{};
+    result.m[0] = coA * invDet;
+    result.m[3] = coD * invDet;
+    result.m[6] = coG * invDet;
+    result.m[1] = coB * invDet;
+    result.m[4] = coE * invDet;
+    result.m[7] = coH * invDet;
+    result.m[2] = coC * invDet;
+    result.m[5] = coF * invDet;
+    result.m[8] = coI * invDet;
+    return result;
+}
+
+Mat3 normalMatrix(const Mat4& world)
+{
+    return transpose(inverse(mat3FromMat4(world)));
+}
+
 std::string pathString(const fs::path& path)
 {
     return path.u8string();
@@ -293,9 +380,115 @@ void setMat4(GLuint program, const char* name, const Mat4& matrix)
     glUniformMatrix4fv(glGetUniformLocation(program, name), 1, GL_FALSE, matrix.data());
 }
 
+void setMat3(GLuint program, const char* name, const Mat3& matrix)
+{
+    glUniformMatrix3fv(glGetUniformLocation(program, name), 1, GL_FALSE, matrix.data());
+}
+
 void setVec3(GLuint program, const char* name, Vec3 value)
 {
     glUniform3f(glGetUniformLocation(program, name), value.x, value.y, value.z);
+}
+
+struct Image {
+    int width = 0;
+    int height = 0;
+    std::vector<unsigned char> pixels;
+};
+
+std::string readPpmToken(std::istream& input)
+{
+    std::string token;
+    char ch = '\0';
+
+    while (input.get(ch)) {
+        if (std::isspace(static_cast<unsigned char>(ch))) {
+            continue;
+        }
+        if (ch == '#') {
+            input.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+            continue;
+        }
+        token.push_back(ch);
+        break;
+    }
+
+    while (input.get(ch)) {
+        if (std::isspace(static_cast<unsigned char>(ch))) {
+            break;
+        }
+        if (ch == '#') {
+            input.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+            break;
+        }
+        token.push_back(ch);
+    }
+
+    return token;
+}
+
+int readPpmInt(std::istream& input)
+{
+    const std::string token = readPpmToken(input);
+    if (token.empty()) {
+        throw std::runtime_error("Invalid PPM file");
+    }
+    return std::stoi(token);
+}
+
+Image loadPpmImage(const fs::path& path)
+{
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        throw std::runtime_error("Cannot open texture: " + pathString(path));
+    }
+
+    const std::string magic = readPpmToken(file);
+    if (magic != "P3") {
+        throw std::runtime_error("Only ASCII PPM P3 textures are supported: " + pathString(path));
+    }
+
+    Image image{};
+    image.width = readPpmInt(file);
+    image.height = readPpmInt(file);
+    const int maxValue = readPpmInt(file);
+    if (image.width <= 0 || image.height <= 0 || maxValue <= 0) {
+        throw std::runtime_error("Invalid PPM header: " + pathString(path));
+    }
+
+    image.pixels.resize(static_cast<std::size_t>(image.width * image.height * 3));
+    for (unsigned char& pixel : image.pixels) {
+        const int value = std::clamp(readPpmInt(file), 0, maxValue);
+        pixel = static_cast<unsigned char>((value * 255) / maxValue);
+    }
+    return image;
+}
+
+GLuint loadTexture2D(const fs::path& path, bool srgb)
+{
+    const Image image = loadPpmImage(path);
+
+    GLuint texture = 0;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(
+        GL_TEXTURE_2D,
+        0,
+        srgb ? GL_SRGB8 : GL_RGB8,
+        image.width,
+        image.height,
+        0,
+        GL_RGB,
+        GL_UNSIGNED_BYTE,
+        image.pixels.data());
+    glGenerateMipmap(GL_TEXTURE_2D);
+
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    return texture;
 }
 
 struct Vertex {
@@ -309,6 +502,9 @@ struct Material {
     Vec3 diffuse;
     Vec3 specular;
     float shininess;
+    std::string diffuseTextureName;
+    GLuint diffuseTexture = 0;
+    bool hasDiffuseTexture = false;
 };
 
 struct DrawRange {
@@ -332,6 +528,9 @@ Material defaultMaterial()
         {1.0f, 1.0f, 1.0f},
         {0.3f, 0.3f, 0.3f},
         32.0f,
+        "",
+        0,
+        false,
     };
 }
 
@@ -447,8 +646,21 @@ Mesh loadObjModel(const fs::path& objPath)
                 readTinyVec3(material.diffuse),
                 readTinyVec3(material.specular),
                 std::max(static_cast<float>(material.shininess), 1.0f),
+                material.diffuse_texname,
+                0,
+                false,
             });
         }
+    }
+
+    for (Material& material : materials) {
+        if (material.diffuseTextureName.empty()) {
+            continue;
+        }
+
+        const fs::path texturePath = fs::weakly_canonical(objPath.parent_path() / material.diffuseTextureName);
+        material.diffuseTexture = loadTexture2D(texturePath, true);
+        material.hasDiffuseTexture = true;
     }
 
     std::vector<Vertex> vertices;
@@ -529,6 +741,11 @@ Mesh loadObjModel(const fs::path& objPath)
 
 void destroyMesh(Mesh& mesh)
 {
+    for (Material& material : mesh.materials) {
+        if (material.diffuseTexture != 0) {
+            glDeleteTextures(1, &material.diffuseTexture);
+        }
+    }
     glDeleteVertexArrays(1, &mesh.vao);
     glDeleteBuffers(1, &mesh.vbo);
     mesh = {};
@@ -613,12 +830,24 @@ void drawMesh(GLuint program, const Mesh& mesh, const Mat4& viewProjection, cons
     const Mat4 world = buildWorld(object.position, object.rotation, object.scale);
     const Mat4 mvp = viewProjection * world;
 
+    setMat4(program, "uModel", world);
     setMat4(program, "uMvp", mvp);
+    setMat3(program, "uNormalMatrix", normalMatrix(world));
 
     glBindVertexArray(mesh.vao);
     for (const DrawRange& range : mesh.ranges) {
         const Material& material = mesh.materials[static_cast<std::size_t>(range.materialIndex)];
-        setVec3(program, "uColor", material.diffuse * object.tint);
+        setVec3(program, "uMaterialAmbient", material.ambient * object.tint);
+        setVec3(program, "uMaterialDiffuse", material.diffuse * object.tint);
+        setVec3(program, "uMaterialSpecular", material.specular);
+        glUniform1f(glGetUniformLocation(program, "uMaterialShininess"), material.shininess);
+        glUniform1i(glGetUniformLocation(program, "uHasDiffuseTexture"), material.hasDiffuseTexture ? 1 : 0);
+
+        if (material.hasDiffuseTexture) {
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, material.diffuseTexture);
+        }
+
         glDrawArrays(GL_TRIANGLES, range.first, range.count);
     }
 }
@@ -639,7 +868,7 @@ int main(int argc, char** argv)
         glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
         glfwWindowHint(GLFW_VISIBLE, smokeTest ? GLFW_FALSE : GLFW_TRUE);
 
-        GLFWwindow* window = glfwCreateWindow(960, 540, "Projet OpenGL - etape 3", nullptr, nullptr);
+        GLFWwindow* window = glfwCreateWindow(960, 540, "Projet OpenGL - etape 4", nullptr, nullptr);
         if (!window) {
             glfwTerminate();
             throw std::runtime_error("Window creation failed");
@@ -665,19 +894,23 @@ int main(int argc, char** argv)
         glEnable(GL_DEPTH_TEST);
 
         const GLuint program = createProgram(
-            findResource("shaders/basic.vert"),
-            findResource("shaders/basic.frag"));
+            findResource("shaders/phong.vert"),
+            findResource("shaders/phong.frag"));
+        glUseProgram(program);
+        glUniform1i(glGetUniformLocation(program, "uDiffuseTexture"), 0);
+
         Mesh cube = createCubeMesh();
         Mesh crystal = loadObjModel(findResource("assets/models/crystal.obj"));
 
+        const Vec3 lightPosition{0.0f, 1.5f, -2.6f};
         const std::array<Object, 4> cubeObjects = {
             Object{{-3.1f, 0.0f, 0.0f}, {0.0f, 0.4f, 0.0f}, {0.7f, 1.2f, 0.7f}, {0.95f, 0.45f, 0.30f}},
             Object{{3.0f, 0.0f, -1.2f}, {0.0f, 0.6f, 0.3f}, {0.7f, 0.7f, 1.4f}, {0.30f, 0.65f, 0.95f}},
             Object{{0.0f, -1.5f, 0.0f}, {0.0f, 0.0f, 0.0f}, {5.5f, 0.12f, 4.0f}, {0.28f, 0.34f, 0.32f}},
-            Object{{0.0f, 1.5f, -2.6f}, {0.0f, 0.0f, 0.0f}, {0.25f, 0.25f, 0.25f}, {1.0f, 0.92f, 0.55f}},
+            Object{lightPosition, {0.0f, 0.0f, 0.0f}, {0.25f, 0.25f, 0.25f}, {1.0f, 0.92f, 0.55f}},
         };
 
-        std::cout << "Projet OpenGL - etape 3: chargement OBJ avec TinyOBJLoader\n";
+        std::cout << "Projet OpenGL - etape 4: Phong + materiaux MTL + texture diffuse\n";
         std::cout << "Controls: left mouse = orbit, wheel = zoom, R = reset, Esc = quit\n";
 
         do {
@@ -699,6 +932,10 @@ int main(int argc, char** argv)
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
             glUseProgram(program);
+            setVec3(program, "uLightPosition", lightPosition);
+            setVec3(program, "uLightColor", {1.0f, 0.96f, 0.88f});
+            setVec3(program, "uCameraPosition", eye);
+
             for (std::size_t i = 0; i < cubeObjects.size(); ++i) {
                 Object object = cubeObjects[i];
                 if (i < 2) {
