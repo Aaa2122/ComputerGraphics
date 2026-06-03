@@ -1035,11 +1035,11 @@ int main(int argc, char** argv)
         ScreenQuad screenQuad = createScreenQuad();
         Framebuffer sceneFramebuffer = createFramebuffer(960, 540);
 
-        const Vec3 lightPosition{0.0f, 1.5f, -2.6f};
+        const Vec3 lightPosition{0.2f, 2.25f, -2.15f};
         const std::array<Object, 4> cubeObjects = {
-            Object{{-3.1f, 0.0f, 0.0f}, {0.0f, 0.4f, 0.0f}, {0.7f, 1.2f, 0.7f}, {0.95f, 0.45f, 0.30f}},
-            Object{{3.0f, 0.0f, -1.2f}, {0.0f, 0.6f, 0.3f}, {0.7f, 0.7f, 1.4f}, {0.30f, 0.65f, 0.95f}},
-            Object{{0.0f, -1.5f, 0.0f}, {0.0f, 0.0f, 0.0f}, {5.5f, 0.12f, 4.0f}, {0.28f, 0.34f, 0.32f}},
+            Object{{-2.75f, -0.35f, -0.15f}, {0.0f, 0.08f, 0.0f}, {0.55f, 1.45f, 0.55f}, {0.82f, 0.45f, 0.32f}},
+            Object{{2.65f, -0.35f, -0.85f}, {0.18f, 0.55f, -0.14f}, {0.70f, 0.70f, 0.70f}, {0.28f, 0.48f, 0.68f}},
+            Object{{0.0f, -1.55f, -0.10f}, {0.0f, 0.0f, 0.0f}, {6.25f, 0.08f, 4.35f}, {0.34f, 0.36f, 0.34f}},
             Object{lightPosition, {0.0f, 0.0f, 0.0f}, {0.25f, 0.25f, 0.25f}, {1.0f, 0.92f, 0.55f}},
         };
 
@@ -1069,15 +1069,15 @@ int main(int argc, char** argv)
             glBindFramebuffer(GL_FRAMEBUFFER, sceneFramebuffer.fbo);
             glViewport(0, 0, sceneFramebuffer.width, sceneFramebuffer.height);
             glEnable(GL_DEPTH_TEST);
-            glClearColor(0.05f, 0.055f, 0.065f, 1.0f);
+            glClearColor(0.025f, 0.032f, 0.045f, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
             glUseProgram(program);
             setVec3(program, "uLightPosition", lightPosition);
-            setVec3(program, "uLightColor", {1.0f, 0.96f, 0.88f});
+            setVec3(program, "uLightColor", {1.0f, 0.94f, 0.82f});
             setVec3(program, "uCameraPosition", eye);
-            setVec3(program, "uSkyColor", {0.50f, 0.68f, 1.00f});
-            setVec3(program, "uGroundColor", {0.28f, 0.22f, 0.16f});
+            setVec3(program, "uSkyColor", {0.38f, 0.48f, 0.68f});
+            setVec3(program, "uGroundColor", {0.16f, 0.14f, 0.12f});
 
             for (std::size_t i = 0; i < cubeObjects.size(); ++i) {
                 Object object = cubeObjects[i];
@@ -1088,9 +1088,9 @@ int main(int argc, char** argv)
             }
 
             const Object crystalObject{
-                {0.0f, 0.1f, 0.0f},
-                {0.15f, time * 0.55f, 0.0f},
-                {1.35f, 1.35f, 1.35f},
+                {0.0f, 0.0f, 0.05f},
+                {0.10f, time * 0.32f, 0.0f},
+                {1.25f, 1.25f, 1.25f},
                 {1.0f, 1.0f, 1.0f},
             };
             drawMesh(program, crystal, crystalObject);

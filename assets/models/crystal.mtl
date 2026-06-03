@@ -1,12 +1,12 @@
 newmtl CrystalWarm
-Ka 0.08 0.04 0.02
-Kd 0.95 0.45 0.18
-Ks 0.80 0.65 0.50
-Ns 80.0
+Ka 0.05 0.03 0.04
+Kd 0.62 0.38 0.42
+Ks 0.78 0.72 0.66
+Ns 96.0
 
 newmtl CrystalCold
-Ka 0.02 0.05 0.08
-Kd 0.20 0.65 0.95
-Ks 0.70 0.85 1.00
-Ns 120.0
+Ka 0.02 0.04 0.06
+Kd 0.30 0.52 0.66
+Ks 0.78 0.86 0.95
+Ns 140.0
 map_Kd ../textures/checker.ppm
