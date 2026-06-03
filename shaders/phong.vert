@@ -4,8 +4,13 @@ layout(location = 0) in vec3 aPosition;
 layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec2 aTexcoord;
 
+layout(std140) uniform CameraBlock
+{
+    mat4 uView;
+    mat4 uProjection;
+};
+
 uniform mat4 uModel;
-uniform mat4 uMvp;
 uniform mat3 uNormalMatrix;
 
 out vec3 vWorldPosition;
@@ -18,5 +23,5 @@ void main()
     vWorldPosition = worldPosition.xyz;
     vWorldNormal = normalize(uNormalMatrix * aNormal);
     vTexcoord = aTexcoord;
-    gl_Position = uMvp * vec4(aPosition, 1.0);
+    gl_Position = uProjection * uView * worldPosition;
 }

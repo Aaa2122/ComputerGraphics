@@ -390,6 +390,33 @@ void setVec3(GLuint program, const char* name, Vec3 value)
     glUniform3f(glGetUniformLocation(program, name), value.x, value.y, value.z);
 }
 
+void bindCameraBlock(GLuint program, GLuint binding)
+{
+    const GLuint blockIndex = glGetUniformBlockIndex(program, "CameraBlock");
+    if (blockIndex != GL_INVALID_INDEX) {
+        glUniformBlockBinding(program, blockIndex, binding);
+    }
+}
+
+GLuint createCameraUbo(GLuint binding)
+{
+    GLuint buffer = 0;
+    glGenBuffers(1, &buffer);
+    glBindBuffer(GL_UNIFORM_BUFFER, buffer);
+    glBufferData(GL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(sizeof(float) * 32), nullptr, GL_DYNAMIC_DRAW);
+    glBindBufferBase(GL_UNIFORM_BUFFER, binding, buffer);
+    glBindBuffer(GL_UNIFORM_BUFFER, 0);
+    return buffer;
+}
+
+void updateCameraUbo(GLuint buffer, const Mat4& view, const Mat4& projection)
+{
+    glBindBuffer(GL_UNIFORM_BUFFER, buffer);
+    glBufferSubData(GL_UNIFORM_BUFFER, 0, static_cast<GLsizeiptr>(sizeof(float) * 16), view.data());
+    glBufferSubData(GL_UNIFORM_BUFFER, static_cast<GLintptr>(sizeof(float) * 16), static_cast<GLsizeiptr>(sizeof(float) * 16), projection.data());
+    glBindBuffer(GL_UNIFORM_BUFFER, 0);
+}
+
 struct Image {
     int width = 0;
     int height = 0;
@@ -923,13 +950,11 @@ void keyCallback(GLFWwindow* window, int key, int, int action, int)
     }
 }
 
-void drawMesh(GLuint program, const Mesh& mesh, const Mat4& viewProjection, const Object& object)
+void drawMesh(GLuint program, const Mesh& mesh, const Object& object)
 {
     const Mat4 world = buildWorld(object.position, object.rotation, object.scale);
-    const Mat4 mvp = viewProjection * world;
 
     setMat4(program, "uModel", world);
-    setMat4(program, "uMvp", mvp);
     setMat3(program, "uNormalMatrix", normalMatrix(world));
 
     glBindVertexArray(mesh.vao);
@@ -966,7 +991,7 @@ int main(int argc, char** argv)
         glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
         glfwWindowHint(GLFW_VISIBLE, smokeTest ? GLFW_FALSE : GLFW_TRUE);
 
-        GLFWwindow* window = glfwCreateWindow(960, 540, "Projet OpenGL - etape 5", nullptr, nullptr);
+        GLFWwindow* window = glfwCreateWindow(960, 540, "Projet OpenGL - etape 6", nullptr, nullptr);
         if (!window) {
             glfwTerminate();
             throw std::runtime_error("Window creation failed");
@@ -994,8 +1019,10 @@ int main(int argc, char** argv)
         const GLuint program = createProgram(
             findResource("shaders/phong.vert"),
             findResource("shaders/phong.frag"));
+        bindCameraBlock(program, 0);
         glUseProgram(program);
         glUniform1i(glGetUniformLocation(program, "uDiffuseTexture"), 0);
+        GLuint cameraUbo = createCameraUbo(0);
 
         const GLuint screenProgram = createProgram(
             findResource("shaders/screen.vert"),
@@ -1016,7 +1043,7 @@ int main(int argc, char** argv)
             Object{lightPosition, {0.0f, 0.0f, 0.0f}, {0.25f, 0.25f, 0.25f}, {1.0f, 0.92f, 0.55f}},
         };
 
-        std::cout << "Projet OpenGL - etape 5: FBO + post-process + gamma\n";
+        std::cout << "Projet OpenGL - etape 6: UBO camera + ambiante hemispherique\n";
         std::cout << "Controls: left mouse = orbit, wheel = zoom, P = post-process, R = reset, Esc = quit\n";
 
         do {
@@ -1035,7 +1062,7 @@ int main(int argc, char** argv)
             const Vec3 eye = cameraPosition(state);
             const Mat4 view = lookAt(eye, {0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f});
             const Mat4 projection = perspective(60.0f * kPi / 180.0f, aspect, 0.1f, 100.0f);
-            const Mat4 viewProjection = projection * view;
+            updateCameraUbo(cameraUbo, view, projection);
 
             const float time = static_cast<float>(glfwGetTime());
 
@@ -1049,13 +1076,15 @@ int main(int argc, char** argv)
             setVec3(program, "uLightPosition", lightPosition);
             setVec3(program, "uLightColor", {1.0f, 0.96f, 0.88f});
             setVec3(program, "uCameraPosition", eye);
+            setVec3(program, "uSkyColor", {0.50f, 0.68f, 1.00f});
+            setVec3(program, "uGroundColor", {0.28f, 0.22f, 0.16f});
 
             for (std::size_t i = 0; i < cubeObjects.size(); ++i) {
                 Object object = cubeObjects[i];
                 if (i < 2) {
                     object.rotation.y += time * (0.35f + static_cast<float>(i) * 0.20f);
                 }
-                drawMesh(program, cube, viewProjection, object);
+                drawMesh(program, cube, object);
             }
 
             const Object crystalObject{
@@ -1064,7 +1093,7 @@ int main(int argc, char** argv)
                 {1.35f, 1.35f, 1.35f},
                 {1.0f, 1.0f, 1.0f},
             };
-            drawMesh(program, crystal, viewProjection, crystalObject);
+            drawMesh(program, crystal, crystalObject);
 
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glViewport(0, 0, width, height);
@@ -1091,6 +1120,7 @@ int main(int argc, char** argv)
         destroyScreenQuad(screenQuad);
         destroyMesh(crystal);
         destroyMesh(cube);
+        glDeleteBuffers(1, &cameraUbo);
         glDeleteProgram(screenProgram);
         glDeleteProgram(program);
         glfwDestroyWindow(window);

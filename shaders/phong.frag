@@ -16,6 +16,8 @@ uniform sampler2D uDiffuseTexture;
 uniform vec3 uLightPosition;
 uniform vec3 uLightColor;
 uniform vec3 uCameraPosition;
+uniform vec3 uSkyColor;
+uniform vec3 uGroundColor;
 
 void main()
 {
@@ -33,9 +35,11 @@ void main()
         specPower = pow(max(dot(normal, halfDirection), 0.0), uMaterialShininess);
     }
 
-    vec3 ambient = uMaterialAmbient * textureColor;
+    float hemisphere = normal.y * 0.5 + 0.5;
+    vec3 indirectLight = mix(uGroundColor, uSkyColor, hemisphere);
+    vec3 indirectDiffuse = diffuseBase * indirectLight * (uMaterialAmbient + vec3(0.12));
     vec3 diffuse = nDotL * diffuseBase * uLightColor;
     vec3 specular = specPower * uMaterialSpecular * uLightColor;
 
-    FragColor = vec4(ambient + diffuse + specular, 1.0);
+    FragColor = vec4(indirectDiffuse + diffuse + specular, 1.0);
 }
