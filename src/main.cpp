@@ -1,1134 +1,1177 @@
-#include <GL/glew.h>
-#include <GLFW/glfw3.h>
-
-#include <algorithm>
-#include <array>
+#include <cstdio>
+#include <cstdlib>
 #include <cmath>
-#include <cstddef>
-#include <cctype>
-#include <filesystem>
-#include <fstream>
-#include <iostream>
-#include <limits>
-#include <sstream>
-#include <stdexcept>
 #include <string>
 #include <vector>
 
+#include <GL/glew.h>
+#include <GLFW/glfw3.h>
+
+#include <windows.h>
+#include <wincodec.h>
+
 #include "tiny_obj_loader.h"
+#include "imgui.h"
+#include "imgui_impl_glfw.h"
+#include "imgui_impl_opengl3.h"
+#include "GLShader.h"
 
-namespace fs = std::filesystem;
-
-constexpr float kPi = 3.14159265358979323846f;
-
-struct Vec2 {
-    float x;
-    float y;
-};
+const float kPi = 3.14159265358979323846f;
 
 struct Vec3 {
-    float x;
-    float y;
-    float z;
+    float x, y, z;
 };
 
-Vec3 operator+(Vec3 a, Vec3 b)
-{
-    return {a.x + b.x, a.y + b.y, a.z + b.z};
-}
-
-Vec3 operator-(Vec3 a, Vec3 b)
-{
-    return {a.x - b.x, a.y - b.y, a.z - b.z};
-}
-
-Vec3 operator*(Vec3 v, float s)
-{
-    return {v.x * s, v.y * s, v.z * s};
-}
-
-Vec3 operator*(Vec3 a, Vec3 b)
-{
-    return {a.x * b.x, a.y * b.y, a.z * b.z};
-}
-
-float dot(Vec3 a, Vec3 b)
-{
-    return a.x * b.x + a.y * b.y + a.z * b.z;
-}
-
-Vec3 cross(Vec3 a, Vec3 b)
-{
-    return {
-        a.y * b.z - a.z * b.y,
-        a.z * b.x - a.x * b.z,
-        a.x * b.y - a.y * b.x,
-    };
-}
-
-Vec3 normalize(Vec3 v)
-{
-    const float length = std::sqrt(dot(v, v));
-    if (length <= 1e-6f) {
-        return {0.0f, 1.0f, 0.0f};
-    }
-    return v * (1.0f / length);
-}
-
 struct Mat4 {
-    std::array<float, 16> m{};
-
-    const float* data() const
-    {
-        return m.data();
-    }
+    float m[16];
 };
 
 struct Mat3 {
-    std::array<float, 9> m{};
-
-    const float* data() const
-    {
-        return m.data();
-    }
+    float m[9];
 };
 
-Mat4 identity()
+Vec3 Sub(const Vec3& a, const Vec3& b)
 {
-    Mat4 result{};
-    result.m[0] = 1.0f;
-    result.m[5] = 1.0f;
-    result.m[10] = 1.0f;
-    result.m[15] = 1.0f;
-    return result;
+    return { a.x-b.x, a.y-b.y, a.z-b.z };
 }
 
-Mat4 operator*(const Mat4& a, const Mat4& b)
+Vec3 Cross(const Vec3& a, const Vec3& b)
 {
-    Mat4 result{};
+    return {
+        a.y*b.z-a.z*b.y,
+        a.z*b.x-a.x*b.z,
+        a.x*b.y-a.y*b.x
+    };
+}
+
+float Dot(const Vec3& a, const Vec3& b)
+{
+    return a.x*b.x+a.y*b.y+a.z*b.z;
+}
+
+Vec3 Normalize(const Vec3& v)
+{
+    float len = sqrtf(Dot(v, v));
+    if (len <= 1e-8f) {
+        return { 0.0f, 0.0f, 0.0f };
+    }
+    return { v.x/len, v.y/len, v.z/len };
+}
+
+Mat4 Identity()
+{
+    Mat4 r = {};
+    r.m[0] = 1.0f; r.m[5] = 1.0f; r.m[10] = 1.0f; r.m[15] = 1.0f;
+    return r;
+}
+
+Mat4 Multiply(const Mat4& a, const Mat4& b)
+{
+    Mat4 r = {};
     for (int col = 0; col < 4; ++col) {
         for (int row = 0; row < 4; ++row) {
-            float value = 0.0f;
+            float sum = 0.0f;
             for (int k = 0; k < 4; ++k) {
-                value += a.m[k * 4 + row] * b.m[col * 4 + k];
+                sum += a.m[k*4+row]*b.m[col*4+k];
             }
-            result.m[col * 4 + row] = value;
+            r.m[col*4+row]=sum;
         }
     }
-    return result;
+    return r;
 }
 
-Mat4 translation(Vec3 t)
+Mat4 Translation(float x, float y, float z)
 {
-    Mat4 result = identity();
-    result.m[12] = t.x;
-    result.m[13] = t.y;
-    result.m[14] = t.z;
-    return result;
+    Mat4 r = Identity();
+    r.m[12] = x; r.m[13] = y; r.m[14] = z;
+    return r;
 }
 
-Mat4 scale(Vec3 s)
+Mat4 Scale(float sx, float sy, float sz)
 {
-    Mat4 result{};
-    result.m[0] = s.x;
-    result.m[5] = s.y;
-    result.m[10] = s.z;
-    result.m[15] = 1.0f;
-    return result;
+    Mat4 r = {};
+    r.m[0] = sx; r.m[5] = sy; r.m[10] = sz; r.m[15] = 1.0f;
+    return r;
 }
 
-Mat4 rotationX(float angle)
+Mat4 RotationX(float angle)
 {
-    Mat4 result = identity();
-    const float c = std::cos(angle);
-    const float s = std::sin(angle);
-    result.m[5] = c;
-    result.m[6] = s;
-    result.m[9] = -s;
-    result.m[10] = c;
-    return result;
+    Mat4 r = Identity();
+    float c = cosf(angle), s = sinf(angle);
+    r.m[5] = c; r.m[6] = s; r.m[9] = -s; r.m[10] = c;
+    return r;
 }
 
-Mat4 rotationY(float angle)
+Mat4 RotationY(float angle)
 {
-    Mat4 result = identity();
-    const float c = std::cos(angle);
-    const float s = std::sin(angle);
-    result.m[0] = c;
-    result.m[2] = -s;
-    result.m[8] = s;
-    result.m[10] = c;
-    return result;
+    Mat4 r = Identity();
+    float c = cosf(angle), s = sinf(angle);
+    r.m[0] = c; r.m[2] = -s; r.m[8] = s; r.m[10] = c;
+    return r;
 }
 
-Mat4 rotationZ(float angle)
+Mat4 RotationZ(float angle)
 {
-    Mat4 result = identity();
-    const float c = std::cos(angle);
-    const float s = std::sin(angle);
-    result.m[0] = c;
-    result.m[1] = s;
-    result.m[4] = -s;
-    result.m[5] = c;
-    return result;
+    Mat4 r = Identity();
+    float c = cosf(angle), s = sinf(angle);
+    r.m[0] = c; r.m[1] = s; r.m[4] = -s; r.m[5] = c;
+    return r;
 }
 
-Mat4 perspective(float fovYRadians, float aspect, float nearPlane, float farPlane)
+Mat4 Perspective(float fovyRadians, float aspect, float nearPlane, float farPlane)
 {
-    const float f = 1.0f / std::tan(fovYRadians * 0.5f);
-
-    Mat4 result{};
-    result.m[0] = f / aspect;
-    result.m[5] = f;
-    result.m[10] = (farPlane + nearPlane) / (nearPlane - farPlane);
-    result.m[11] = -1.0f;
-    result.m[14] = (2.0f * farPlane * nearPlane) / (nearPlane - farPlane);
-    return result;
+    Mat4 r = {};
+    float f = 1.0f/tanf(fovyRadians*0.5f);
+    r.m[0] = f/aspect;
+    r.m[5] = f;
+    r.m[10] = (farPlane+nearPlane)/(nearPlane-farPlane);
+    r.m[11] = -1.0f;
+    r.m[14] = (2.0f*farPlane*nearPlane)/(nearPlane-farPlane);
+    return r;
 }
 
-Mat4 lookAt(Vec3 eye, Vec3 target, Vec3 upWorld)
+Mat4 LookAt(Vec3 eye, Vec3 target, Vec3 upWorld)
 {
-    const Vec3 forward = normalize(eye - target);
-    const Vec3 right = normalize(cross(upWorld, forward));
-    const Vec3 up = cross(forward, right);
-
-    Mat4 result = identity();
-    result.m[0] = right.x;
-    result.m[1] = up.x;
-    result.m[2] = forward.x;
-    result.m[4] = right.y;
-    result.m[5] = up.y;
-    result.m[6] = forward.y;
-    result.m[8] = right.z;
-    result.m[9] = up.z;
-    result.m[10] = forward.z;
-    result.m[12] = -dot(right, eye);
-    result.m[13] = -dot(up, eye);
-    result.m[14] = -dot(forward, eye);
-    return result;
-}
-
-Mat4 buildWorld(Vec3 position, Vec3 rotation, Vec3 objectScale)
-{
-    const Mat4 r = rotationZ(rotation.z) * rotationY(rotation.y) * rotationX(rotation.x);
-    return translation(position) * r * scale(objectScale);
-}
-
-Mat3 mat3FromMat4(const Mat4& matrix)
-{
-    Mat3 result{};
-    result.m[0] = matrix.m[0];
-    result.m[1] = matrix.m[1];
-    result.m[2] = matrix.m[2];
-    result.m[3] = matrix.m[4];
-    result.m[4] = matrix.m[5];
-    result.m[5] = matrix.m[6];
-    result.m[6] = matrix.m[8];
-    result.m[7] = matrix.m[9];
-    result.m[8] = matrix.m[10];
-    return result;
-}
-
-Mat3 transpose(const Mat3& matrix)
-{
-    Mat3 result{};
-    for (int row = 0; row < 3; ++row) {
-        for (int col = 0; col < 3; ++col) {
-            result.m[col * 3 + row] = matrix.m[row * 3 + col];
-        }
-    }
-    return result;
-}
-
-Mat3 inverse(const Mat3& matrix)
-{
-    const float a = matrix.m[0];
-    const float b = matrix.m[3];
-    const float c = matrix.m[6];
-    const float d = matrix.m[1];
-    const float e = matrix.m[4];
-    const float f = matrix.m[7];
-    const float g = matrix.m[2];
-    const float h = matrix.m[5];
-    const float i = matrix.m[8];
-
-    const float coA = e * i - f * h;
-    const float coB = -(d * i - f * g);
-    const float coC = d * h - e * g;
-    const float coD = -(b * i - c * h);
-    const float coE = a * i - c * g;
-    const float coF = -(a * h - b * g);
-    const float coG = b * f - c * e;
-    const float coH = -(a * f - c * d);
-    const float coI = a * e - b * d;
-
-    const float determinant = a * coA + b * coB + c * coC;
-    if (std::fabs(determinant) < 1e-8f) {
-        Mat3 fallback{};
-        fallback.m[0] = 1.0f;
-        fallback.m[4] = 1.0f;
-        fallback.m[8] = 1.0f;
-        return fallback;
+    Vec3 dir = Sub(eye, target);
+    if (Dot(dir, dir) < 1e-8f) {
+        return Identity();
     }
 
-    const float invDet = 1.0f / determinant;
-    Mat3 result{};
-    result.m[0] = coA * invDet;
-    result.m[3] = coD * invDet;
-    result.m[6] = coG * invDet;
-    result.m[1] = coB * invDet;
-    result.m[4] = coE * invDet;
-    result.m[7] = coH * invDet;
-    result.m[2] = coC * invDet;
-    result.m[5] = coF * invDet;
-    result.m[8] = coI * invDet;
-    return result;
+    Vec3 forward = Normalize(dir);
+    Vec3 right = Normalize(Cross(upWorld, forward));
+    Vec3 up = Cross(forward, right);
+
+    Mat4 V;
+    V.m[0]=right.x; V.m[1]=up.x; V.m[2]=forward.x; V.m[3]=0.0f;
+    V.m[4]=right.y; V.m[5]=up.y; V.m[6]=forward.y; V.m[7]=0.0f;
+    V.m[8]=right.z; V.m[9]=up.z; V.m[10]=forward.z; V.m[11]=0.0f;
+    V.m[12] = -Dot(right, eye);
+    V.m[13] = -Dot(up, eye);
+    V.m[14] = -Dot(forward, eye);
+    V.m[15] = 1.0f;
+    return V;
 }
 
-Mat3 normalMatrix(const Mat4& world)
+Mat4 BuildWorld(Vec3 translation, const Mat4& rotation, Vec3 scale)
 {
-    return transpose(inverse(mat3FromMat4(world)));
+    Mat4 S = Scale(scale.x, scale.y, scale.z);
+    Mat4 T = Translation(translation.x, translation.y, translation.z);
+    return Multiply(T, Multiply(rotation, S));
 }
 
-std::string pathString(const fs::path& path)
+Mat3 Mat3FromMat4(const Mat4& M)
 {
-    return path.u8string();
+    Mat3 R;
+    R.m[0]=M.m[0]; R.m[1]=M.m[1]; R.m[2]=M.m[2];
+    R.m[3]=M.m[4]; R.m[4]=M.m[5]; R.m[5]=M.m[6];
+    R.m[6]=M.m[8]; R.m[7]=M.m[9]; R.m[8]=M.m[10];
+    return R;
 }
 
-std::string readTextFile(const fs::path& path)
+Mat3 Mat3Transpose(const Mat3& M)
 {
-    std::ifstream file(path, std::ios::binary);
-    if (!file) {
-        throw std::runtime_error("Cannot open file: " + pathString(path));
+    Mat3 R;
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c)
+            R.m[c*3+r]=M.m[r*3+c];
+    return R;
+}
+
+Mat3 Mat3Inverse(const Mat3& M)
+{
+    float a=M.m[0], b=M.m[3], c=M.m[6];
+    float d=M.m[1], e=M.m[4], f=M.m[7];
+    float g=M.m[2], h=M.m[5], i=M.m[8];
+
+    float A = e*i-f*h;
+    float B = -(d*i-f*g);
+    float C = d*h-e*g;
+    float D = -(b*i-c*h);
+    float E = a*i-c*g;
+    float F = -(a*h-b*g);
+    float G = b*f-c*e;
+    float H = -(a*f-c*d);
+    float I = a*e-b*d;
+
+    float det = a*A+b*B+c*C;
+    if (fabsf(det) < 1e-8f) {
+        Mat3 Id = {{1,0,0, 0,1,0, 0,0,1}};
+        return Id;
     }
+    float invDet = 1.0f/det;
 
-    std::ostringstream buffer;
-    buffer << file.rdbuf();
-    return buffer.str();
+    Mat3 R;
+    R.m[0]=A*invDet; R.m[3]=D*invDet; R.m[6]=G*invDet;
+    R.m[1]=B*invDet; R.m[4]=E*invDet; R.m[7]=H*invDet;
+    R.m[2]=C*invDet; R.m[5]=F*invDet; R.m[8]=I*invDet;
+    return R;
 }
 
-fs::path findResource(const fs::path& relativePath)
+Mat3 BuildNormalMatrix(const Mat4& world)
 {
-    const std::array<fs::path, 4> candidates = {
-        fs::current_path() / relativePath,
-        fs::current_path() / ".." / relativePath,
-        fs::current_path() / ".." / ".." / relativePath,
-        fs::path("Projet") / relativePath,
-    };
-
-    for (const fs::path& candidate : candidates) {
-        if (fs::exists(candidate)) {
-            return fs::weakly_canonical(candidate);
-        }
-    }
-
-    throw std::runtime_error("Missing resource: " + pathString(relativePath));
+    return Mat3Transpose(Mat3Inverse(Mat3FromMat4(world)));
 }
 
-GLuint compileShader(GLenum type, const fs::path& path)
-{
-    const std::string source = readTextFile(path);
-    const char* sourcePtr = source.c_str();
-
-    const GLuint shader = glCreateShader(type);
-    glShaderSource(shader, 1, &sourcePtr, nullptr);
-    glCompileShader(shader);
-
-    GLint success = GL_FALSE;
-    glGetShaderiv(shader, GL_COMPILE_STATUS, &success);
-    if (!success) {
-        GLint length = 0;
-        glGetShaderiv(shader, GL_INFO_LOG_LENGTH, &length);
-        std::string log(static_cast<std::size_t>(std::max(length, 1)), '\0');
-        glGetShaderInfoLog(shader, length, nullptr, log.data());
-        glDeleteShader(shader);
-        throw std::runtime_error("Shader compilation failed for " + pathString(path) + ":\n" + log);
-    }
-
-    return shader;
-}
-
-GLuint createProgram(const fs::path& vertexPath, const fs::path& fragmentPath)
-{
-    const GLuint vertexShader = compileShader(GL_VERTEX_SHADER, vertexPath);
-    const GLuint fragmentShader = compileShader(GL_FRAGMENT_SHADER, fragmentPath);
-
-    const GLuint program = glCreateProgram();
-    glAttachShader(program, vertexShader);
-    glAttachShader(program, fragmentShader);
-    glLinkProgram(program);
-
-    glDeleteShader(vertexShader);
-    glDeleteShader(fragmentShader);
-
-    GLint success = GL_FALSE;
-    glGetProgramiv(program, GL_LINK_STATUS, &success);
-    if (!success) {
-        GLint length = 0;
-        glGetProgramiv(program, GL_INFO_LOG_LENGTH, &length);
-        std::string log(static_cast<std::size_t>(std::max(length, 1)), '\0');
-        glGetProgramInfoLog(program, length, nullptr, log.data());
-        glDeleteProgram(program);
-        throw std::runtime_error("Program link failed:\n" + log);
-    }
-
-    return program;
-}
-
-void setMat4(GLuint program, const char* name, const Mat4& matrix)
-{
-    glUniformMatrix4fv(glGetUniformLocation(program, name), 1, GL_FALSE, matrix.data());
-}
-
-void setMat3(GLuint program, const char* name, const Mat3& matrix)
-{
-    glUniformMatrix3fv(glGetUniformLocation(program, name), 1, GL_FALSE, matrix.data());
-}
-
-void setVec3(GLuint program, const char* name, Vec3 value)
-{
-    glUniform3f(glGetUniformLocation(program, name), value.x, value.y, value.z);
-}
-
-void bindCameraBlock(GLuint program, GLuint binding)
-{
-    const GLuint blockIndex = glGetUniformBlockIndex(program, "CameraBlock");
-    if (blockIndex != GL_INVALID_INDEX) {
-        glUniformBlockBinding(program, blockIndex, binding);
-    }
-}
-
-GLuint createCameraUbo(GLuint binding)
-{
-    GLuint buffer = 0;
-    glGenBuffers(1, &buffer);
-    glBindBuffer(GL_UNIFORM_BUFFER, buffer);
-    glBufferData(GL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(sizeof(float) * 32), nullptr, GL_DYNAMIC_DRAW);
-    glBindBufferBase(GL_UNIFORM_BUFFER, binding, buffer);
-    glBindBuffer(GL_UNIFORM_BUFFER, 0);
-    return buffer;
-}
-
-void updateCameraUbo(GLuint buffer, const Mat4& view, const Mat4& projection)
-{
-    glBindBuffer(GL_UNIFORM_BUFFER, buffer);
-    glBufferSubData(GL_UNIFORM_BUFFER, 0, static_cast<GLsizeiptr>(sizeof(float) * 16), view.data());
-    glBufferSubData(GL_UNIFORM_BUFFER, static_cast<GLintptr>(sizeof(float) * 16), static_cast<GLsizeiptr>(sizeof(float) * 16), projection.data());
-    glBindBuffer(GL_UNIFORM_BUFFER, 0);
-}
-
-struct Image {
-    int width = 0;
-    int height = 0;
-    std::vector<unsigned char> pixels;
+struct OrbitCamera {
+    float radius = 12.0f;
+    float phi = 0.6f;
+    float theta = 0.35f;
+    Vec3 target = { 0.0f, 0.0f, 0.0f };
+    float minRadius = 2.0f;
+    float maxRadius = 60.0f;
+    float zoomSpeed = 1.1f;
+    float rotateSpeed = 0.005f;
+    double lastMouseX = 0.0;
+    double lastMouseY = 0.0;
+    bool isDragging = false;
 };
 
-std::string readPpmToken(std::istream& input)
+OrbitCamera g_Camera;
+
+Vec3 OrbitCameraPosition(const OrbitCamera& cam)
 {
-    std::string token;
-    char ch = '\0';
-
-    while (input.get(ch)) {
-        if (std::isspace(static_cast<unsigned char>(ch))) {
-            continue;
-        }
-        if (ch == '#') {
-            input.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
-            continue;
-        }
-        token.push_back(ch);
-        break;
-    }
-
-    while (input.get(ch)) {
-        if (std::isspace(static_cast<unsigned char>(ch))) {
-            break;
-        }
-        if (ch == '#') {
-            input.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
-            break;
-        }
-        token.push_back(ch);
-    }
-
-    return token;
+    float cosTheta=cosf(cam.theta);
+    return {
+        cam.target.x+cam.radius*cosTheta*cosf(cam.phi),
+        cam.target.y+cam.radius*sinf(cam.theta),
+        cam.target.z+cam.radius*cosTheta*sinf(cam.phi)
+    };
 }
 
-int readPpmInt(std::istream& input)
+Mat4 OrbitCameraGetViewMatrix(const OrbitCamera& cam)
 {
-    const std::string token = readPpmToken(input);
-    if (token.empty()) {
-        throw std::runtime_error("Invalid PPM file");
-    }
-    return std::stoi(token);
+    return LookAt(OrbitCameraPosition(cam), cam.target, { 0.0f, 1.0f, 0.0f });
 }
 
-Image loadPpmImage(const fs::path& path)
+void MouseButtonCallback(GLFWwindow* win, int button, int action, int)
 {
-    std::ifstream file(path, std::ios::binary);
-    if (!file) {
-        throw std::runtime_error("Cannot open texture: " + pathString(path));
+    if (ImGui::GetIO().WantCaptureMouse) return;
+    if (button != GLFW_MOUSE_BUTTON_LEFT) return;
+    if (action == GLFW_PRESS) {
+        g_Camera.isDragging = true;
+        glfwGetCursorPos(win, &g_Camera.lastMouseX, &g_Camera.lastMouseY);
+    } else if (action == GLFW_RELEASE) {
+        g_Camera.isDragging = false;
     }
-
-    const std::string magic = readPpmToken(file);
-    if (magic != "P3") {
-        throw std::runtime_error("Only ASCII PPM P3 textures are supported: " + pathString(path));
-    }
-
-    Image image{};
-    image.width = readPpmInt(file);
-    image.height = readPpmInt(file);
-    const int maxValue = readPpmInt(file);
-    if (image.width <= 0 || image.height <= 0 || maxValue <= 0) {
-        throw std::runtime_error("Invalid PPM header: " + pathString(path));
-    }
-
-    image.pixels.resize(static_cast<std::size_t>(image.width * image.height * 3));
-    for (unsigned char& pixel : image.pixels) {
-        const int value = std::clamp(readPpmInt(file), 0, maxValue);
-        pixel = static_cast<unsigned char>((value * 255) / maxValue);
-    }
-    return image;
 }
 
-GLuint loadTexture2D(const fs::path& path, bool srgb)
+void CursorPosCallback(GLFWwindow*, double xpos, double ypos)
 {
-    const Image image = loadPpmImage(path);
+    if (!g_Camera.isDragging) return;
+    float dx = (float)(xpos-g_Camera.lastMouseX);
+    float dy = (float)(ypos-g_Camera.lastMouseY);
+    g_Camera.phi -= dx*g_Camera.rotateSpeed;
+    g_Camera.theta -= dy*g_Camera.rotateSpeed;
+
+    // theta = +/-PI/2 ferait degenerer LookAt
+    const float kThetaMax = kPi*0.5f-0.01f;
+    if (g_Camera.theta > kThetaMax) g_Camera.theta=kThetaMax;
+    if (g_Camera.theta < -kThetaMax) g_Camera.theta=-kThetaMax;
+    while (g_Camera.phi > kPi) g_Camera.phi -= 2.0f*kPi;
+    while (g_Camera.phi < -kPi) g_Camera.phi += 2.0f*kPi;
+
+    g_Camera.lastMouseX = xpos;
+    g_Camera.lastMouseY = ypos;
+}
+
+void ScrollCallback(GLFWwindow*, double, double yoffset)
+{
+    if (ImGui::GetIO().WantCaptureMouse) return;
+    if (yoffset > 0.0) g_Camera.radius /= g_Camera.zoomSpeed;
+    else if (yoffset < 0.0) g_Camera.radius *= g_Camera.zoomSpeed;
+
+    if (g_Camera.radius < g_Camera.minRadius) g_Camera.radius = g_Camera.minRadius;
+    if (g_Camera.radius > g_Camera.maxRadius) g_Camera.radius = g_Camera.maxRadius;
+}
+
+std::string FindPath(const std::string& relative)
+{
+    FILE* f = fopen(relative.c_str(), "rb");
+    if (f) {
+        fclose(f);
+        return relative;
+    }
+    return "../"+relative;
+}
+
+struct Material {
+    Vec3 ambient = { 0.1f, 0.1f, 0.1f };
+    Vec3 diffuse = { 0.8f, 0.8f, 0.8f };
+    Vec3 specular = { 0.0f, 0.0f, 0.0f };
+    float shininess = 32.0f;
+    GLuint diffuseTexture = 0;
+};
+
+// PPM ascii (P3) ou binaire (P6)
+GLuint LoadTexturePPM(const std::string& path)
+{
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) {
+        std::printf("Texture introuvable : %s\n", path.c_str());
+        return 0;
+    }
+
+    char magic[3] = {0};
+    fscanf(f, "%2s", magic);
+
+    auto nextInt = [&]() {
+        int c, value = 0;
+        do {
+            c = fgetc(f);
+            if (c == '#') { while (c != '\n' && c != EOF) c = fgetc(f); }
+        } while (c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == '#');
+        while (c >= '0' && c <= '9') {
+            value = value*10+(c-'0');
+            c = fgetc(f);
+        }
+        return value;
+    };
+
+    int w = nextInt();
+    int h = nextInt();
+    nextInt(); // valeur max
+
+    std::vector<unsigned char> pixels((size_t)w*h*3);
+    if (magic[1] == '6') {
+        fread(pixels.data(), 1, pixels.size(), f);
+    } else {
+        for (size_t i = 0; i < pixels.size(); ++i) {
+            pixels[i] = (unsigned char)nextInt();
+        }
+    }
+    fclose(f);
 
     GLuint texture = 0;
     glGenTextures(1, &texture);
     glBindTexture(GL_TEXTURE_2D, texture);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glTexImage2D(
-        GL_TEXTURE_2D,
-        0,
-        srgb ? GL_SRGB8 : GL_RGB8,
-        image.width,
-        image.height,
-        0,
-        GL_RGB,
-        GL_UNSIGNED_BYTE,
-        image.pixels.data());
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
     glGenerateMipmap(GL_TEXTURE_2D);
-
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    std::printf("Texture chargee : %s (%dx%d)\n", path.c_str(), w, h);
     return texture;
 }
 
-struct Vertex {
-    Vec3 position;
-    Vec3 normal;
-    Vec2 texcoord;
-};
+// decode jpg/png en RGBA via Windows Imaging Component
+std::vector<unsigned char> LoadImageRGBA(const std::string& path, int* outW, int* outH)
+{
+    std::vector<unsigned char> pixels;
+    std::wstring wpath(path.begin(), path.end());
 
-struct Material {
-    Vec3 ambient;
-    Vec3 diffuse;
-    Vec3 specular;
-    float shininess;
-    std::string diffuseTextureName;
-    GLuint diffuseTexture = 0;
-    bool hasDiffuseTexture = false;
-};
+    IWICImagingFactory* factory = nullptr;
+    IWICBitmapDecoder* decoder = nullptr;
+    IWICBitmapFrameDecode* frame = nullptr;
+    IWICFormatConverter* converter = nullptr;
 
-struct DrawRange {
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&factory)))) {
+        return pixels;
+    }
+
+    if (SUCCEEDED(factory->CreateDecoderFromFilename(wpath.c_str(), nullptr, GENERIC_READ,
+                                                     WICDecodeMetadataCacheOnDemand, &decoder))
+        && SUCCEEDED(decoder->GetFrame(0, &frame))
+        && SUCCEEDED(factory->CreateFormatConverter(&converter))
+        && SUCCEEDED(converter->Initialize(frame, GUID_WICPixelFormat32bppRGBA,
+                                           WICBitmapDitherTypeNone, nullptr, 0.0,
+                                           WICBitmapPaletteTypeCustom))) {
+        UINT w = 0, h = 0;
+        converter->GetSize(&w, &h);
+        pixels.resize((size_t)w*h*4);
+        converter->CopyPixels(nullptr, w*4, (UINT)pixels.size(), pixels.data());
+        *outW = (int)w;
+        *outH = (int)h;
+    } else {
+        std::printf("Echec du decodage de %s\n", path.c_str());
+    }
+
+    if (converter) converter->Release();
+    if (frame) frame->Release();
+    if (decoder) decoder->Release();
+    if (factory) factory->Release();
+    return pixels;
+}
+
+GLuint LoadCubemap(const std::string facePaths[6])
+{
+    GLuint texture = 0;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, texture);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+
+    for (int i = 0; i < 6; ++i) {
+        int w = 0, h = 0;
+        std::vector<unsigned char> pixels = LoadImageRGBA(FindPath(facePaths[i]), &w, &h);
+        if (pixels.empty()) {
+            glDeleteTextures(1, &texture);
+            return 0;
+        }
+        glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X+i, 0, GL_RGBA8, w, h, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    }
+
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+    return texture;
+}
+
+GLuint CreateSkyboxVAO(GLuint* outVBO)
+{
+    const float v[] = {
+        -1.0f, 1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 1.0f, -1.0f, -1.0f,
+         1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, -1.0f, 1.0f, -1.0f,
+        -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 1.0f, -1.0f,
+        -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, -1.0f, 1.0f,
+         1.0f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f,
+         1.0f, 1.0f, 1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f,
+        -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f,
+         1.0f, 1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f,
+        -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, 1.0f, 1.0f,
+         1.0f, 1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f,
+        -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, -1.0f,
+         1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f,
+    };
+
+    GLuint vao = 0, vbo = 0;
+    glGenVertexArrays(1, &vao);
+    glGenBuffers(1, &vbo);
+    glBindVertexArray(vao);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(v), v, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3*sizeof(float), nullptr);
+    glBindVertexArray(0);
+
+    *outVBO = vbo;
+    return vao;
+}
+
+struct SubMesh {
     GLint first;
     GLsizei count;
-    int materialIndex;
+    int materialId;
 };
 
 struct Mesh {
     GLuint vao = 0;
     GLuint vbo = 0;
-    GLsizei vertexCount = 0;
-    std::vector<DrawRange> ranges;
+    std::vector<SubMesh> parts;
     std::vector<Material> materials;
 };
 
-Material defaultMaterial()
+// reconstruit des vertices [pos, normale, uv] a partir des triplets d'indices OBJ
+Mesh LoadMesh(const std::string& objPath)
 {
-    return {
-        {0.08f, 0.08f, 0.08f},
-        {1.0f, 1.0f, 1.0f},
-        {0.3f, 0.3f, 0.3f},
-        32.0f,
-        "",
-        0,
-        false,
-    };
-}
+    Mesh mesh;
 
-Mesh createGpuMesh(const std::vector<Vertex>& vertices, std::vector<DrawRange> ranges, std::vector<Material> materials)
-{
-    if (vertices.empty()) {
-        throw std::runtime_error("Cannot create an empty mesh");
-    }
-    if (materials.empty()) {
-        materials.push_back(defaultMaterial());
-    }
-    if (ranges.empty()) {
-        ranges.push_back({0, static_cast<GLsizei>(vertices.size()), 0});
+    std::string path = FindPath(objPath);
+    std::string baseDir = path.substr(0, path.find_last_of('/')+1);
+
+    tinyobj::attrib_t attrib;
+    std::vector<tinyobj::shape_t> shapes;
+    std::vector<tinyobj::material_t> mats;
+    std::string warn, err;
+
+    bool ok = tinyobj::LoadObj(&attrib, &shapes, &mats, &warn, &err,
+                               path.c_str(), baseDir.c_str(), true);
+    if (!warn.empty()) std::printf("tinyobj warn: %s\n", warn.c_str());
+    if (!err.empty()) std::printf("tinyobj err: %s\n", err.c_str());
+    if (!ok) {
+        std::printf("Echec du chargement de %s\n", path.c_str());
+        return mesh;
     }
 
-    Mesh mesh{};
-    mesh.vertexCount = static_cast<GLsizei>(vertices.size());
-    mesh.ranges = std::move(ranges);
-    mesh.materials = std::move(materials);
-
-    glGenVertexArrays(1, &mesh.vao);
-    glGenBuffers(1, &mesh.vbo);
-
-    glBindVertexArray(mesh.vao);
-    glBindBuffer(GL_ARRAY_BUFFER, mesh.vbo);
-    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertices.size() * sizeof(Vertex)), vertices.data(), GL_STATIC_DRAW);
-
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(offsetof(Vertex, position)));
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(offsetof(Vertex, normal)));
-    glEnableVertexAttribArray(2);
-    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(offsetof(Vertex, texcoord)));
-
-    glBindVertexArray(0);
-    return mesh;
-}
-
-void addQuad(std::vector<Vertex>& vertices, Vec3 a, Vec3 b, Vec3 c, Vec3 d, Vec3 normal)
-{
-    const Vec2 uv0{0.0f, 0.0f};
-    const Vec2 uv1{1.0f, 0.0f};
-    const Vec2 uv2{1.0f, 1.0f};
-    const Vec2 uv3{0.0f, 1.0f};
-
-    vertices.push_back({a, normal, uv0});
-    vertices.push_back({b, normal, uv1});
-    vertices.push_back({c, normal, uv2});
-    vertices.push_back({c, normal, uv2});
-    vertices.push_back({d, normal, uv3});
-    vertices.push_back({a, normal, uv0});
-}
-
-Mesh createCubeMesh()
-{
-    std::vector<Vertex> vertices;
-    vertices.reserve(36);
-
-    const Vec3 p000{-1.0f, -1.0f, -1.0f};
-    const Vec3 p001{-1.0f, -1.0f,  1.0f};
-    const Vec3 p010{-1.0f,  1.0f, -1.0f};
-    const Vec3 p011{-1.0f,  1.0f,  1.0f};
-    const Vec3 p100{ 1.0f, -1.0f, -1.0f};
-    const Vec3 p101{ 1.0f, -1.0f,  1.0f};
-    const Vec3 p110{ 1.0f,  1.0f, -1.0f};
-    const Vec3 p111{ 1.0f,  1.0f,  1.0f};
-
-    addQuad(vertices, p001, p101, p111, p011, {0.0f, 0.0f, 1.0f});
-    addQuad(vertices, p100, p000, p010, p110, {0.0f, 0.0f, -1.0f});
-    addQuad(vertices, p011, p111, p110, p010, {0.0f, 1.0f, 0.0f});
-    addQuad(vertices, p000, p100, p101, p001, {0.0f, -1.0f, 0.0f});
-    addQuad(vertices, p101, p100, p110, p111, {1.0f, 0.0f, 0.0f});
-    addQuad(vertices, p000, p001, p011, p010, {-1.0f, 0.0f, 0.0f});
-
-    std::vector<Material> materials = {defaultMaterial()};
-    return createGpuMesh(vertices, {}, materials);
-}
-
-Vec3 readTinyVec3(const tinyobj::real_t values[3])
-{
-    return {
-        static_cast<float>(values[0]),
-        static_cast<float>(values[1]),
-        static_cast<float>(values[2]),
-    };
-}
-
-Mesh loadObjModel(const fs::path& objPath)
-{
-    tinyobj::ObjReaderConfig config;
-    config.triangulate = true;
-
-    tinyobj::ObjReader reader;
-    if (!reader.ParseFromFile(pathString(objPath), config)) {
-        throw std::runtime_error("OBJ load failed: " + reader.Error());
-    }
-    if (!reader.Warning().empty()) {
-        std::cerr << "TinyOBJLoader warning: " << reader.Warning() << '\n';
-    }
-
-    const tinyobj::attrib_t& attrib = reader.GetAttrib();
-    const std::vector<tinyobj::shape_t>& shapes = reader.GetShapes();
-    const std::vector<tinyobj::material_t>& tinyMaterials = reader.GetMaterials();
-
-    std::vector<Material> materials;
-    if (tinyMaterials.empty()) {
-        materials.push_back(defaultMaterial());
-    } else {
-        materials.reserve(tinyMaterials.size());
-        for (const tinyobj::material_t& material : tinyMaterials) {
-            materials.push_back({
-                readTinyVec3(material.ambient),
-                readTinyVec3(material.diffuse),
-                readTinyVec3(material.specular),
-                std::max(static_cast<float>(material.shininess), 1.0f),
-                material.diffuse_texname,
-                0,
-                false,
-            });
+    for (const auto& m : mats) {
+        Material mat;
+        mat.ambient = { m.ambient[0], m.ambient[1], m.ambient[2] };
+        mat.diffuse = { m.diffuse[0], m.diffuse[1], m.diffuse[2] };
+        mat.specular = { m.specular[0], m.specular[1], m.specular[2] };
+        mat.shininess = m.shininess;
+        if (!m.diffuse_texname.empty()) {
+            mat.diffuseTexture = LoadTexturePPM(baseDir+m.diffuse_texname);
         }
+        mesh.materials.push_back(mat);
+    }
+    if (mesh.materials.empty()) {
+        mesh.materials.push_back(Material{});
     }
 
-    for (Material& material : materials) {
-        if (material.diffuseTextureName.empty()) {
-            continue;
-        }
+    std::vector<std::vector<float>> buckets(mesh.materials.size());
 
-        const fs::path texturePath = fs::weakly_canonical(objPath.parent_path() / material.diffuseTextureName);
-        material.diffuseTexture = loadTexture2D(texturePath, true);
-        material.hasDiffuseTexture = true;
-    }
+    for (const auto& shape : shapes) {
+        size_t indexOffset = 0;
+        for (size_t face = 0; face < shape.mesh.num_face_vertices.size(); ++face) {
+            int matId = shape.mesh.material_ids[face];
+            if (matId < 0 || matId >= (int)mesh.materials.size()) matId = 0;
+            std::vector<float>& dst = buckets[matId];
 
-    std::vector<Vertex> vertices;
-    std::vector<DrawRange> ranges;
-
-    for (const tinyobj::shape_t& shape : shapes) {
-        std::size_t indexOffset = 0;
-        for (std::size_t faceIndex = 0; faceIndex < shape.mesh.num_face_vertices.size(); ++faceIndex) {
-            const int faceVertexCount = shape.mesh.num_face_vertices[faceIndex];
-            if (faceVertexCount != 3) {
-                indexOffset += static_cast<std::size_t>(faceVertexCount);
-                continue;
-            }
-
-            int materialIndex = 0;
-            if (!shape.mesh.material_ids.empty()) {
-                materialIndex = shape.mesh.material_ids[faceIndex];
-                if (materialIndex < 0 || materialIndex >= static_cast<int>(materials.size())) {
-                    materialIndex = 0;
-                }
-            }
-
-            std::array<Vertex, 3> face{};
-            std::array<bool, 3> hasNormal{};
             for (int v = 0; v < 3; ++v) {
-                const tinyobj::index_t index = shape.mesh.indices[indexOffset + static_cast<std::size_t>(v)];
-                Vertex vertex{};
+                tinyobj::index_t idx = shape.mesh.indices[indexOffset+v];
 
-                if (index.vertex_index >= 0) {
-                    const int base = 3 * index.vertex_index;
-                    vertex.position = {
-                        attrib.vertices[base + 0],
-                        attrib.vertices[base + 1],
-                        attrib.vertices[base + 2],
-                    };
+                dst.push_back(attrib.vertices[3*idx.vertex_index+0]);
+                dst.push_back(attrib.vertices[3*idx.vertex_index+1]);
+                dst.push_back(attrib.vertices[3*idx.vertex_index+2]);
+
+                if (idx.normal_index >= 0) {
+                    dst.push_back(attrib.normals[3*idx.normal_index+0]);
+                    dst.push_back(attrib.normals[3*idx.normal_index+1]);
+                    dst.push_back(attrib.normals[3*idx.normal_index+2]);
+                } else {
+                    dst.push_back(0.0f);
+                    dst.push_back(1.0f);
+                    dst.push_back(0.0f);
                 }
 
-                if (index.normal_index >= 0) {
-                    const int base = 3 * index.normal_index;
-                    vertex.normal = {
-                        attrib.normals[base + 0],
-                        attrib.normals[base + 1],
-                        attrib.normals[base + 2],
-                    };
-                    hasNormal[v] = true;
+                if (idx.texcoord_index >= 0) {
+                    dst.push_back(attrib.texcoords[2*idx.texcoord_index+0]);
+                    dst.push_back(attrib.texcoords[2*idx.texcoord_index+1]);
+                } else {
+                    dst.push_back(0.0f);
+                    dst.push_back(0.0f);
                 }
-
-                if (index.texcoord_index >= 0) {
-                    const int base = 2 * index.texcoord_index;
-                    vertex.texcoord = {
-                        attrib.texcoords[base + 0],
-                        attrib.texcoords[base + 1],
-                    };
-                }
-
-                face[v] = vertex;
             }
-
-            const Vec3 faceNormal = normalize(cross(face[1].position - face[0].position, face[2].position - face[0].position));
-            const GLint first = static_cast<GLint>(vertices.size());
-            for (int v = 0; v < 3; ++v) {
-                if (!hasNormal[v]) {
-                    face[v].normal = faceNormal;
-                }
-                vertices.push_back(face[v]);
-            }
-
-            if (ranges.empty() || ranges.back().materialIndex != materialIndex || ranges.back().first + ranges.back().count != first) {
-                ranges.push_back({first, 0, materialIndex});
-            }
-            ranges.back().count += 3;
             indexOffset += 3;
         }
     }
 
-    return createGpuMesh(vertices, ranges, materials);
+    std::vector<float> vertexData;
+    for (size_t i = 0; i < buckets.size(); ++i) {
+        if (buckets[i].empty()) continue;
+        SubMesh part;
+        part.first = (GLint)(vertexData.size()/8);
+        part.count = (GLsizei)(buckets[i].size()/8);
+        part.materialId = (int)i;
+        mesh.parts.push_back(part);
+        vertexData.insert(vertexData.end(), buckets[i].begin(), buckets[i].end());
+    }
+
+    glGenVertexArrays(1, &mesh.vao);
+    glBindVertexArray(mesh.vao);
+
+    glGenBuffers(1, &mesh.vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, mesh.vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(float)*vertexData.size(), vertexData.data(), GL_STATIC_DRAW);
+
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 8*sizeof(float), (void*)0);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 8*sizeof(float), (void*)(3*sizeof(float)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 8*sizeof(float), (void*)(6*sizeof(float)));
+
+    glBindVertexArray(0);
+
+    std::printf("%s : %zu materiaux, %zu submesh(es)\n", path.c_str(),
+                mesh.materials.size(), mesh.parts.size());
+    return mesh;
 }
 
-void destroyMesh(Mesh& mesh)
+void DestroyMesh(Mesh& mesh)
 {
-    for (Material& material : mesh.materials) {
-        if (material.diffuseTexture != 0) {
-            glDeleteTextures(1, &material.diffuseTexture);
+    glDeleteBuffers(1, &mesh.vbo);
+    glDeleteVertexArrays(1, &mesh.vao);
+}
+
+bool SaveScreenshotBMP(const char* path, int w, int h)
+{
+    std::vector<unsigned char> pixels((size_t)w*h*3);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
+
+    FILE* f = fopen(path, "wb");
+    if (!f) return false;
+
+    int rowSize = (w*3+3) & ~3;
+    unsigned int dataSize = (unsigned int)rowSize*h;
+    unsigned int fileSize = 54+dataSize;
+
+    unsigned char header[54] = {0};
+    header[0] = 'B'; header[1] = 'M';
+    header[2] = (unsigned char)(fileSize);
+    header[3] = (unsigned char)(fileSize >> 8);
+    header[4] = (unsigned char)(fileSize >> 16);
+    header[5] = (unsigned char)(fileSize >> 24);
+    header[10] = 54;
+    header[14] = 40;
+    header[18] = (unsigned char)(w);
+    header[19] = (unsigned char)(w >> 8);
+    header[20] = (unsigned char)(w >> 16);
+    header[21] = (unsigned char)(w >> 24);
+    header[22] = (unsigned char)(h);
+    header[23] = (unsigned char)(h >> 8);
+    header[24] = (unsigned char)(h >> 16);
+    header[25] = (unsigned char)(h >> 24);
+    header[26] = 1;
+    header[28] = 24;
+    fwrite(header, 1, 54, f);
+
+    // BMP attend du BGR, lignes de bas en haut comme glReadPixels
+    std::vector<unsigned char> row(rowSize, 0);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            row[x*3+0] = pixels[((size_t)y*w+x)*3+2];
+            row[x*3+1] = pixels[((size_t)y*w+x)*3+1];
+            row[x*3+2] = pixels[((size_t)y*w+x)*3+0];
+        }
+        fwrite(row.data(), 1, rowSize, f);
+    }
+    fclose(f);
+    std::printf("Capture enregistree : %s\n", path);
+    return true;
+}
+
+struct SceneObject {
+    const Mesh* mesh;
+    Vec3 translation;
+    Vec3 rotationSpeed;
+    Vec3 scale;
+};
+
+GLuint CreateComputeProgram(const std::string& path)
+{
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) {
+        std::printf("Compute shader introuvable : %s\n", path.c_str());
+        return 0;
+    }
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    std::string source((size_t)size, '\0');
+    fread(&source[0], 1, (size_t)size, f);
+    fclose(f);
+
+    const char* src = source.c_str();
+    GLuint shader = glCreateShader(GL_COMPUTE_SHADER);
+    glShaderSource(shader, 1, &src, nullptr);
+    glCompileShader(shader);
+
+    GLint ok = GL_FALSE;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[1024];
+        glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
+        std::printf("Erreur compute shader : %s\n", log);
+        glDeleteShader(shader);
+        return 0;
+    }
+
+    GLuint program = glCreateProgram();
+    glAttachShader(program, shader);
+    glLinkProgram(program);
+    glDeleteShader(shader);
+    return program;
+}
+
+// texture generee sur GPU par le compute shader
+GLuint GenerateProceduralTexture(int size)
+{
+    GLuint texture = 0;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, size, size);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+    GLuint program = CreateComputeProgram(FindPath("shaders/procedural.comp"));
+    if (!program) {
+        return texture;
+    }
+
+    glUseProgram(program);
+    glBindImageTexture(0, texture, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
+    glDispatchCompute(size/16, size/16, 1);
+    glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    std::printf("Texture procedurale generee par compute shader (%dx%d)\n", size, size);
+    return texture;
+}
+
+float RandRange(float a, float b)
+{
+    return a+(b-a)*((float)rand()/(float)RAND_MAX);
+}
+
+// VBO d'attributs par instance : couleur (loc 3)+world matrix (loc 4 a 7)
+GLuint CreateInstanceBuffer(const Mesh& mesh, int count)
+{
+    std::vector<float> data;
+    data.reserve((size_t)count*19);
+
+    srand(42);
+    for (int i = 0; i < count; ++i) {
+        float angle = RandRange(0.0f, 2.0f*kPi);
+        float radius = RandRange(6.5f, 11.0f);
+        float scale = RandRange(0.25f, 0.7f);
+        Vec3 pos = { radius*cosf(angle), RandRange(-1.0f, 2.5f), radius*sinf(angle) };
+        Mat4 world = BuildWorld(pos, RotationY(RandRange(0.0f, 2.0f*kPi)),
+                                { scale, scale, scale });
+
+        data.push_back(RandRange(0.4f, 1.0f));
+        data.push_back(RandRange(0.4f, 1.0f));
+        data.push_back(RandRange(0.4f, 1.0f));
+        for (int k = 0; k < 16; ++k) {
+            data.push_back(world.m[k]);
         }
     }
-    glDeleteVertexArrays(1, &mesh.vao);
-    glDeleteBuffers(1, &mesh.vbo);
-    mesh = {};
+
+    GLuint vbo = 0;
+    glGenBuffers(1, &vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(float)*data.size(), data.data(), GL_STATIC_DRAW);
+
+    GLsizei stride = 19*sizeof(float);
+    glBindVertexArray(mesh.vao);
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, stride, (void*)0);
+    glVertexAttribDivisor(3, 1);
+    for (int col = 0; col < 4; ++col) {
+        glEnableVertexAttribArray(4+col);
+        glVertexAttribPointer(4+col, 4, GL_FLOAT, GL_FALSE, stride,
+                              (void*)((3+col*4)*sizeof(float)));
+        glVertexAttribDivisor(4+col, 1);
+    }
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    return vbo;
 }
 
 struct Framebuffer {
     GLuint fbo = 0;
     GLuint colorTexture = 0;
-    GLuint depthRenderbuffer = 0;
+    GLuint depthTexture = 0;
     int width = 0;
     int height = 0;
 };
 
-Framebuffer createFramebuffer(int width, int height)
+void CreateFramebuffer(Framebuffer& fb, int w, int h)
 {
-    Framebuffer framebuffer{};
-    framebuffer.width = std::max(width, 1);
-    framebuffer.height = std::max(height, 1);
+    if (fb.fbo) {
+        glDeleteTextures(1, &fb.colorTexture);
+        glDeleteTextures(1, &fb.depthTexture);
+        glDeleteFramebuffers(1, &fb.fbo);
+    }
 
-    glGenFramebuffers(1, &framebuffer.fbo);
-    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer.fbo);
-
-    glGenTextures(1, &framebuffer.colorTexture);
-    glBindTexture(GL_TEXTURE_2D, framebuffer.colorTexture);
-    glTexImage2D(
-        GL_TEXTURE_2D,
-        0,
-        GL_RGBA16F,
-        framebuffer.width,
-        framebuffer.height,
-        0,
-        GL_RGBA,
-        GL_FLOAT,
-        nullptr);
+    glGenTextures(1, &fb.colorTexture);
+    glBindTexture(GL_TEXTURE_2D, fb.colorTexture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, w, h, 0, GL_RGBA, GL_FLOAT, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, framebuffer.colorTexture, 0);
 
-    glGenRenderbuffers(1, &framebuffer.depthRenderbuffer);
-    glBindRenderbuffer(GL_RENDERBUFFER, framebuffer.depthRenderbuffer);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, framebuffer.width, framebuffer.height);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, framebuffer.depthRenderbuffer);
+    glGenTextures(1, &fb.depthTexture);
+    glBindTexture(GL_TEXTURE_2D, fb.depthTexture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, w, h, 0,
+                 GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    glGenFramebuffers(1, &fb.fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fb.fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fb.colorTexture, 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, fb.depthTexture, 0);
 
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-        throw std::runtime_error("Offscreen framebuffer is incomplete");
+        std::printf("Erreur : FBO incomplet\n");
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+    fb.width = w;
+    fb.height = h;
+}
+
+int g_PostMode = 0;
+bool g_ShowInstances = false;
+
+void KeyCallback(GLFWwindow*, int key, int, int action, int)
+{
+    if (action != GLFW_PRESS) return;
+    if (key >= GLFW_KEY_1 && key <= GLFW_KEY_4) {
+        g_PostMode = key-GLFW_KEY_1;
+    }
+    if (key == GLFW_KEY_I) {
+        g_ShowInstances = !g_ShowInstances;
+    }
+}
+
+int main()
+{
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+
+    if (!glfwInit()) {
+        std::printf("Erreur : glfwInit a echoue\n");
+        return -1;
     }
 
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    return framebuffer;
-}
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 
-void destroyFramebuffer(Framebuffer& framebuffer)
-{
-    glDeleteRenderbuffers(1, &framebuffer.depthRenderbuffer);
-    glDeleteTextures(1, &framebuffer.colorTexture);
-    glDeleteFramebuffers(1, &framebuffer.fbo);
-    framebuffer = {};
-}
+    GLFWwindow* window = glfwCreateWindow(1280, 720, "OpenGL Scene Renderer", nullptr, nullptr);
+    if (!window) {
+        std::printf("Erreur : creation de la fenetre impossible (OpenGL 4.3 requis)\n");
+        glfwTerminate();
+        return -1;
+    }
 
-struct ScreenQuad {
-    GLuint vao = 0;
-    GLuint vbo = 0;
-};
+    glfwMakeContextCurrent(window);
+    glfwSwapInterval(1);
 
-ScreenQuad createScreenQuad()
-{
-    const std::array<float, 24> vertices = {
-        -1.0f, -1.0f, 0.0f, 0.0f,
-         1.0f, -1.0f, 1.0f, 0.0f,
-         1.0f,  1.0f, 1.0f, 1.0f,
-         1.0f,  1.0f, 1.0f, 1.0f,
-        -1.0f,  1.0f, 0.0f, 1.0f,
-        -1.0f, -1.0f, 0.0f, 0.0f,
+    glfwSetMouseButtonCallback(window, MouseButtonCallback);
+    glfwSetCursorPosCallback(window, CursorPosCallback);
+    glfwSetScrollCallback(window, ScrollCallback);
+    glfwSetKeyCallback(window, KeyCallback);
+
+    glewExperimental = GL_TRUE;
+    if (glewInit() != GLEW_OK) {
+        std::printf("Erreur : glewInit a echoue\n");
+        glfwTerminate();
+        return -1;
+    }
+
+    std::printf("OpenGL : %s\n", glGetString(GL_VERSION));
+    std::printf("GPU : %s\n", glGetString(GL_RENDERER));
+
+    ImGui::CreateContext();
+    ImGui::StyleColorsDark();
+    ImGui_ImplGlfw_InitForOpenGL(window, true);
+    ImGui_ImplOpenGL3_Init("#version 430");
+
+    GLShader sceneShader;
+    sceneShader.LoadVertexShader(FindPath("shaders/scene.vert").c_str());
+    sceneShader.LoadFragmentShader(FindPath("shaders/scene.frag").c_str());
+    if (!sceneShader.Create()) {
+        std::printf("Erreur : creation du shader scene\n");
+        glfwTerminate();
+        return -1;
+    }
+    GLuint program = sceneShader.GetProgram();
+
+    GLShader skyboxShader;
+    skyboxShader.LoadVertexShader(FindPath("shaders/skybox.vert").c_str());
+    skyboxShader.LoadFragmentShader(FindPath("shaders/skybox.frag").c_str());
+    if (!skyboxShader.Create()) {
+        std::printf("Erreur : creation du shader skybox\n");
+        glfwTerminate();
+        return -1;
+    }
+
+    const std::string skyboxFaces[6] = {
+        "assets/skybox/pisa_posx.jpg", "assets/skybox/pisa_negx.jpg",
+        "assets/skybox/pisa_posy.jpg", "assets/skybox/pisa_negy.jpg",
+        "assets/skybox/pisa_posz.jpg", "assets/skybox/pisa_negz.jpg",
     };
+    GLuint cubemap = LoadCubemap(skyboxFaces);
 
-    ScreenQuad quad{};
-    glGenVertexArrays(1, &quad.vao);
-    glGenBuffers(1, &quad.vbo);
+    GLuint skyboxVBO = 0;
+    GLuint skyboxVAO = CreateSkyboxVAO(&skyboxVBO);
 
-    glBindVertexArray(quad.vao);
-    glBindBuffer(GL_ARRAY_BUFFER, quad.vbo);
-    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertices.size() * sizeof(float)), vertices.data(), GL_STATIC_DRAW);
+    GLShader screenShader;
+    screenShader.LoadVertexShader(FindPath("shaders/screen.vert").c_str());
+    screenShader.LoadFragmentShader(FindPath("shaders/screen.frag").c_str());
+    if (!screenShader.Create()) {
+        std::printf("Erreur : creation du shader screen\n");
+        glfwTerminate();
+        return -1;
+    }
+
+    const float quadVertices[] = { -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f };
+    GLuint quadVAO = 0, quadVBO = 0;
+    glGenVertexArrays(1, &quadVAO);
+    glGenBuffers(1, &quadVBO);
+    glBindVertexArray(quadVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, quadVBO);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(quadVertices), quadVertices, GL_STATIC_DRAW);
     glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), nullptr);
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void*>(2 * sizeof(float)));
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2*sizeof(float), nullptr);
     glBindVertexArray(0);
 
-    return quad;
-}
+    Framebuffer sceneFB;
+    CreateFramebuffer(sceneFB, 1280, 720);
 
-void destroyScreenQuad(ScreenQuad& quad)
-{
-    glDeleteVertexArrays(1, &quad.vao);
-    glDeleteBuffers(1, &quad.vbo);
-    quad = {};
-}
+    GLShader instancedShader;
+    instancedShader.LoadVertexShader(FindPath("shaders/instanced.vert").c_str());
+    instancedShader.LoadFragmentShader(FindPath("shaders/instanced.frag").c_str());
+    if (!instancedShader.Create()) {
+        std::printf("Erreur : creation du shader instanced\n");
+        glfwTerminate();
+        return -1;
+    }
+    GLuint instProgram = instancedShader.GetProgram();
 
-struct Object {
-    Vec3 position;
-    Vec3 rotation;
-    Vec3 scale;
-    Vec3 tint;
-};
+    Mesh groundMesh = LoadMesh("assets/models/ground.obj");
+    Mesh dragonMesh = LoadMesh("assets/models/dragon.obj");
+    Mesh cubeMesh = LoadMesh("assets/models/cube.obj");
+    Mesh crystalMesh = LoadMesh("assets/models/crystal.obj");
 
-struct AppState {
-    float yaw = 0.7f;
-    float pitch = 0.35f;
-    float radius = 9.0f;
-    int postMode = 0;
-    bool dragging = false;
-    double lastMouseX = 0.0;
-    double lastMouseY = 0.0;
-};
+    const int kInstanceCount = 120;
+    GLuint instanceVBO = CreateInstanceBuffer(crystalMesh, kInstanceCount);
 
-Vec3 cameraPosition(const AppState& state)
-{
-    const float cp = std::cos(state.pitch);
-    return {
-        state.radius * cp * std::sin(state.yaw),
-        state.radius * std::sin(state.pitch),
-        state.radius * cp * std::cos(state.yaw),
+    // la texture procedurale remplace le checker.ppm sur le cube
+    GLuint proceduralTexture = GenerateProceduralTexture(256);
+    if (!cubeMesh.materials.empty()) {
+        cubeMesh.materials[0].diffuseTexture = proceduralTexture;
+    }
+
+    GLuint cameraUBO = 0;
+    glGenBuffers(1, &cameraUBO);
+    glBindBuffer(GL_UNIFORM_BUFFER, cameraUBO);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(float)*32, nullptr, GL_DYNAMIC_DRAW);
+    glBindBufferBase(GL_UNIFORM_BUFFER, 0, cameraUBO);
+    glBindBuffer(GL_UNIFORM_BUFFER, 0);
+
+    GLint locWorld = glGetUniformLocation(program, "uWorld");
+    GLint locNormal = glGetUniformLocation(program, "uNormalMatrix");
+    GLint locAmbient = glGetUniformLocation(program, "uAmbient");
+    GLint locDiffuse = glGetUniformLocation(program, "uDiffuse");
+    GLint locSpecular = glGetUniformLocation(program, "uSpecular");
+    GLint locShininess = glGetUniformLocation(program, "uShininess");
+    GLint locHasTex = glGetUniformLocation(program, "uHasDiffuseTexture");
+    GLint locTex = glGetUniformLocation(program, "uDiffuseTexture");
+    GLint locLightPos = glGetUniformLocation(program, "uLightPosition");
+    GLint locLightCol = glGetUniformLocation(program, "uLightColor");
+    GLint locCamPos = glGetUniformLocation(program, "uCameraPosition");
+    GLint locSky = glGetUniformLocation(program, "uSkyColor");
+    GLint locGround = glGetUniformLocation(program, "uGroundColor");
+    GLint locEnvMap = glGetUniformLocation(program, "uEnvMap");
+    GLint locF0 = glGetUniformLocation(program, "uFresnelF0");
+    GLint locRim = glGetUniformLocation(program, "uRimStrength");
+
+    GLint ilocAmbient = glGetUniformLocation(instProgram, "uAmbient");
+    GLint ilocDiffuse = glGetUniformLocation(instProgram, "uDiffuse");
+    GLint ilocSpecular = glGetUniformLocation(instProgram, "uSpecular");
+    GLint ilocShininess = glGetUniformLocation(instProgram, "uShininess");
+    GLint ilocLightPos = glGetUniformLocation(instProgram, "uLightPosition");
+    GLint ilocLightCol = glGetUniformLocation(instProgram, "uLightColor");
+    GLint ilocCamPos = glGetUniformLocation(instProgram, "uCameraPosition");
+    GLint ilocSky = glGetUniformLocation(instProgram, "uSkyColor");
+    GLint ilocGround = glGetUniformLocation(instProgram, "uGroundColor");
+    GLint ilocEnvMap = glGetUniformLocation(instProgram, "uEnvMap");
+    GLint ilocF0 = glGetUniformLocation(instProgram, "uFresnelF0");
+    GLint ilocRim = glGetUniformLocation(instProgram, "uRimStrength");
+
+    Vec3 lightPosition = { 5.0f, 7.0f, 4.0f };
+    Vec3 lightColor = { 1.0f, 0.96f, 0.88f };
+    Vec3 skyColor = { 0.55f, 0.70f, 0.95f };
+    Vec3 groundColor = { 0.30f, 0.24f, 0.16f };
+    float fresnelF0 = 0.3f;
+    float rimStrength = 0.5f;
+
+    const SceneObject objects[] = {
+        { &groundMesh, { 0.0f, -2.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, { 8.0f, 0.2f, 8.0f } },
+        { &dragonMesh, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.4f, 0.0f }, { 0.35f, 0.35f, 0.35f } },
+        { &cubeMesh, { 3.5f, 0.0f, 1.5f }, { 0.3f, 0.8f, 0.0f }, { 1.0f, 1.0f, 1.0f } },
+        { &crystalMesh, { -3.5f, -0.3f, 1.5f }, { 0.0f, 0.7f, 0.0f }, { 1.0f, 1.5f, 1.0f } },
     };
-}
+    const int objectCount = (int)(sizeof(objects)/sizeof(objects[0]));
 
-void mouseButtonCallback(GLFWwindow* window, int button, int action, int)
-{
-    if (button != GLFW_MOUSE_BUTTON_LEFT) {
-        return;
-    }
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_CULL_FACE);
 
-    auto* state = static_cast<AppState*>(glfwGetWindowUserPointer(window));
-    state->dragging = action == GLFW_PRESS;
-    glfwGetCursorPos(window, &state->lastMouseX, &state->lastMouseY);
-}
+    bool paused = false;
+    float animTime = 0.0f;
+    double lastTime = glfwGetTime();
 
-void cursorPositionCallback(GLFWwindow* window, double x, double y)
-{
-    auto* state = static_cast<AppState*>(glfwGetWindowUserPointer(window));
-    if (!state->dragging) {
-        return;
-    }
+    while (!glfwWindowShouldClose(window)) {
+        double now = glfwGetTime();
+        float dt = (float)(now-lastTime);
+        lastTime = now;
+        if (!paused) animTime += dt;
 
-    const double dx = x - state->lastMouseX;
-    const double dy = y - state->lastMouseY;
-    state->lastMouseX = x;
-    state->lastMouseY = y;
+        ImGui_ImplOpenGL3_NewFrame();
+        ImGui_ImplGlfw_NewFrame();
+        ImGui::NewFrame();
 
-    state->yaw += static_cast<float>(dx) * 0.006f;
-    state->pitch += static_cast<float>(dy) * 0.006f;
-    state->pitch = std::clamp(state->pitch, -1.45f, 1.45f);
-}
+        ImGui::Begin("Settings");
+        ImGui::Text("%.1f FPS", ImGui::GetIO().Framerate);
+        ImGui::Separator();
+        ImGui::SliderFloat3("Light position", &lightPosition.x, -15.0f, 15.0f);
+        ImGui::ColorEdit3("Light color", &lightColor.x);
+        ImGui::ColorEdit3("Sky color", &skyColor.x);
+        ImGui::ColorEdit3("Ground color", &groundColor.x);
+        ImGui::Separator();
+        ImGui::SliderFloat("Fresnel F0", &fresnelF0, 0.0f, 1.0f);
+        ImGui::SliderFloat("Back-light", &rimStrength, 0.0f, 3.0f);
+        ImGui::Separator();
+        const char* postModes[] = { "None", "Luminance", "Sepia", "Black and white" };
+        ImGui::Combo("Post-processing", &g_PostMode, postModes, 4);
+        ImGui::Checkbox("Instanced crystals", &g_ShowInstances);
+        ImGui::Checkbox("Pause animation", &paused);
+        ImGui::End();
 
-void scrollCallback(GLFWwindow* window, double, double yOffset)
-{
-    auto* state = static_cast<AppState*>(glfwGetWindowUserPointer(window));
-    state->radius = std::clamp(state->radius - static_cast<float>(yOffset) * 0.8f, 3.0f, 25.0f);
-}
-
-void keyCallback(GLFWwindow* window, int key, int, int action, int)
-{
-    if (action != GLFW_PRESS) {
-        return;
-    }
-
-    auto* state = static_cast<AppState*>(glfwGetWindowUserPointer(window));
-    if (key == GLFW_KEY_ESCAPE) {
-        glfwSetWindowShouldClose(window, GLFW_TRUE);
-    } else if (key == GLFW_KEY_R) {
-        *state = AppState{};
-    } else if (key == GLFW_KEY_P) {
-        state->postMode = (state->postMode + 1) % 3;
-    }
-}
-
-void drawMesh(GLuint program, const Mesh& mesh, const Object& object)
-{
-    const Mat4 world = buildWorld(object.position, object.rotation, object.scale);
-
-    setMat4(program, "uModel", world);
-    setMat3(program, "uNormalMatrix", normalMatrix(world));
-
-    glBindVertexArray(mesh.vao);
-    for (const DrawRange& range : mesh.ranges) {
-        const Material& material = mesh.materials[static_cast<std::size_t>(range.materialIndex)];
-        setVec3(program, "uMaterialAmbient", material.ambient * object.tint);
-        setVec3(program, "uMaterialDiffuse", material.diffuse * object.tint);
-        setVec3(program, "uMaterialSpecular", material.specular);
-        glUniform1f(glGetUniformLocation(program, "uMaterialShininess"), material.shininess);
-        glUniform1i(glGetUniformLocation(program, "uHasDiffuseTexture"), material.hasDiffuseTexture ? 1 : 0);
-
-        if (material.hasDiffuseTexture) {
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, material.diffuseTexture);
+        int width = 0, height = 0;
+        glfwGetFramebufferSize(window, &width, &height);
+        if (width != sceneFB.width || height != sceneFB.height) {
+            CreateFramebuffer(sceneFB, width, height);
         }
 
-        glDrawArrays(GL_TRIANGLES, range.first, range.count);
-    }
-}
-
-int main(int argc, char** argv)
-{
-    const bool smokeTest = std::any_of(argv + 1, argv + argc, [](const char* arg) {
-        return std::string(arg) == "--smoke-test";
-    });
-
-    try {
-        if (!glfwInit()) {
-            throw std::runtime_error("GLFW initialization failed");
-        }
-
-        glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-        glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-        glfwWindowHint(GLFW_VISIBLE, smokeTest ? GLFW_FALSE : GLFW_TRUE);
-
-        GLFWwindow* window = glfwCreateWindow(960, 540, "Projet OpenGL - etape 6", nullptr, nullptr);
-        if (!window) {
-            glfwTerminate();
-            throw std::runtime_error("Window creation failed");
-        }
-
-        AppState state{};
-        glfwSetWindowUserPointer(window, &state);
-        glfwSetMouseButtonCallback(window, mouseButtonCallback);
-        glfwSetCursorPosCallback(window, cursorPositionCallback);
-        glfwSetScrollCallback(window, scrollCallback);
-        glfwSetKeyCallback(window, keyCallback);
-
-        glfwMakeContextCurrent(window);
-        glfwSwapInterval(smokeTest ? 0 : 1);
-
-        glewExperimental = GL_TRUE;
-        const GLenum glewStatus = glewInit();
-        glGetError();
-        if (glewStatus != GLEW_OK) {
-            throw std::runtime_error(reinterpret_cast<const char*>(glewGetErrorString(glewStatus)));
-        }
-
+        // passe 1 : rendu de la scene dans le FBO, en lineaire
+        glBindFramebuffer(GL_FRAMEBUFFER, sceneFB.fbo);
+        glViewport(0, 0, width, height);
         glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_TRUE);
+        glClearColor(0.01f, 0.01f, 0.02f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-        const GLuint program = createProgram(
-            findResource("shaders/phong.vert"),
-            findResource("shaders/phong.frag"));
-        bindCameraBlock(program, 0);
+        float time = animTime;
+
+        Mat4 view = OrbitCameraGetViewMatrix(g_Camera);
+        float aspect = (float)width/(float)((height > 0) ? height : 1);
+        Mat4 projection = Perspective(60.0f*kPi/180.0f, aspect, 0.1f, 100.0f);
+
+        glBindBuffer(GL_UNIFORM_BUFFER, cameraUBO);
+        glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(float)*16, view.m);
+        glBufferSubData(GL_UNIFORM_BUFFER, sizeof(float)*16, sizeof(float)*16, projection.m);
+        glBindBuffer(GL_UNIFORM_BUFFER, 0);
+
         glUseProgram(program);
-        glUniform1i(glGetUniformLocation(program, "uDiffuseTexture"), 0);
-        GLuint cameraUbo = createCameraUbo(0);
 
-        const GLuint screenProgram = createProgram(
-            findResource("shaders/screen.vert"),
-            findResource("shaders/screen.frag"));
-        glUseProgram(screenProgram);
-        glUniform1i(glGetUniformLocation(screenProgram, "uSceneTexture"), 0);
+        Vec3 camPos = OrbitCameraPosition(g_Camera);
+        glUniform3f(locLightPos, lightPosition.x, lightPosition.y, lightPosition.z);
+        glUniform3f(locLightCol, lightColor.x, lightColor.y, lightColor.z);
+        glUniform3f(locCamPos, camPos.x, camPos.y, camPos.z);
+        glUniform3f(locSky, skyColor.x, skyColor.y, skyColor.z);
+        glUniform3f(locGround, groundColor.x, groundColor.y, groundColor.z);
+        glUniform1f(locF0, fresnelF0);
+        glUniform1f(locRim, rimStrength);
+        glUniform1i(locTex, 0);
+        glUniform1i(locEnvMap, 1);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_CUBE_MAP, cubemap);
 
-        Mesh cube = createCubeMesh();
-        Mesh crystal = loadObjModel(findResource("assets/models/crystal.obj"));
-        ScreenQuad screenQuad = createScreenQuad();
-        Framebuffer sceneFramebuffer = createFramebuffer(960, 540);
+        for (int i = 0; i < objectCount; ++i) {
+            const SceneObject& obj = objects[i];
 
-        const Vec3 lightPosition{0.2f, 2.25f, -2.15f};
-        const std::array<Object, 4> cubeObjects = {
-            Object{{-2.75f, -0.35f, -0.15f}, {0.0f, 0.08f, 0.0f}, {0.55f, 1.45f, 0.55f}, {0.82f, 0.45f, 0.32f}},
-            Object{{2.65f, -0.35f, -0.85f}, {0.18f, 0.55f, -0.14f}, {0.70f, 0.70f, 0.70f}, {0.28f, 0.48f, 0.68f}},
-            Object{{0.0f, -1.55f, -0.10f}, {0.0f, 0.0f, 0.0f}, {6.25f, 0.08f, 4.35f}, {0.34f, 0.36f, 0.34f}},
-            Object{lightPosition, {0.0f, 0.0f, 0.0f}, {0.25f, 0.25f, 0.25f}, {1.0f, 0.92f, 0.55f}},
-        };
+            Mat4 rotation = Multiply(RotationZ(time*obj.rotationSpeed.z),
+                            Multiply(RotationX(time*obj.rotationSpeed.x),
+                                     RotationY(time*obj.rotationSpeed.y)));
+            Mat4 world = BuildWorld(obj.translation, rotation, obj.scale);
+            Mat3 normalMatrix = BuildNormalMatrix(world);
 
-        std::cout << "Projet OpenGL - etape 6: UBO camera + ambiante hemispherique\n";
-        std::cout << "Controls: left mouse = orbit, wheel = zoom, P = post-process, R = reset, Esc = quit\n";
+            glUniformMatrix4fv(locWorld, 1, GL_FALSE, world.m);
+            glUniformMatrix3fv(locNormal, 1, GL_FALSE, normalMatrix.m);
 
-        do {
-            int width = 0;
-            int height = 0;
-            glfwGetFramebufferSize(window, &width, &height);
-            height = std::max(height, 1);
-            width = std::max(width, 1);
-
-            if (sceneFramebuffer.width != width || sceneFramebuffer.height != height) {
-                destroyFramebuffer(sceneFramebuffer);
-                sceneFramebuffer = createFramebuffer(width, height);
+            glBindVertexArray(obj.mesh->vao);
+            for (const SubMesh& part : obj.mesh->parts) {
+                const Material& mat = obj.mesh->materials[part.materialId];
+                glUniform3f(locAmbient, mat.ambient.x, mat.ambient.y, mat.ambient.z);
+                glUniform3f(locDiffuse, mat.diffuse.x, mat.diffuse.y, mat.diffuse.z);
+                glUniform3f(locSpecular, mat.specular.x, mat.specular.y, mat.specular.z);
+                glUniform1f(locShininess, mat.shininess);
+                glUniform1i(locHasTex, mat.diffuseTexture != 0);
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, mat.diffuseTexture);
+                glDrawArrays(GL_TRIANGLES, part.first, part.count);
             }
+        }
 
-            const float aspect = static_cast<float>(width) / static_cast<float>(height);
-            const Vec3 eye = cameraPosition(state);
-            const Mat4 view = lookAt(eye, {0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f});
-            const Mat4 projection = perspective(60.0f * kPi / 180.0f, aspect, 0.1f, 100.0f);
-            updateCameraUbo(cameraUbo, view, projection);
+        glBindVertexArray(0);
 
-            const float time = static_cast<float>(glfwGetTime());
+        // cristaux instancies : un seul draw call par materiau pour 120 instances
+        if (g_ShowInstances) {
+            glUseProgram(instProgram);
+            glUniform3f(ilocLightPos, lightPosition.x, lightPosition.y, lightPosition.z);
+            glUniform3f(ilocLightCol, lightColor.x, lightColor.y, lightColor.z);
+            glUniform3f(ilocCamPos, camPos.x, camPos.y, camPos.z);
+            glUniform3f(ilocSky, skyColor.x, skyColor.y, skyColor.z);
+            glUniform3f(ilocGround, groundColor.x, groundColor.y, groundColor.z);
+            glUniform1f(ilocF0, fresnelF0);
+            glUniform1f(ilocRim, rimStrength);
+            glUniform1i(ilocEnvMap, 1);
 
-            glBindFramebuffer(GL_FRAMEBUFFER, sceneFramebuffer.fbo);
-            glViewport(0, 0, sceneFramebuffer.width, sceneFramebuffer.height);
-            glEnable(GL_DEPTH_TEST);
-            glClearColor(0.025f, 0.032f, 0.045f, 1.0f);
-            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
-            glUseProgram(program);
-            setVec3(program, "uLightPosition", lightPosition);
-            setVec3(program, "uLightColor", {1.0f, 0.94f, 0.82f});
-            setVec3(program, "uCameraPosition", eye);
-            setVec3(program, "uSkyColor", {0.38f, 0.48f, 0.68f});
-            setVec3(program, "uGroundColor", {0.16f, 0.14f, 0.12f});
-
-            for (std::size_t i = 0; i < cubeObjects.size(); ++i) {
-                Object object = cubeObjects[i];
-                if (i < 2) {
-                    object.rotation.y += time * (0.35f + static_cast<float>(i) * 0.20f);
-                }
-                drawMesh(program, cube, object);
+            glBindVertexArray(crystalMesh.vao);
+            for (const SubMesh& part : crystalMesh.parts) {
+                const Material& mat = crystalMesh.materials[part.materialId];
+                glUniform3f(ilocAmbient, mat.ambient.x, mat.ambient.y, mat.ambient.z);
+                glUniform3f(ilocDiffuse, mat.diffuse.x, mat.diffuse.y, mat.diffuse.z);
+                glUniform3f(ilocSpecular, mat.specular.x, mat.specular.y, mat.specular.z);
+                glUniform1f(ilocShininess, mat.shininess);
+                glDrawArraysInstanced(GL_TRIANGLES, part.first, part.count, kInstanceCount);
             }
+            glBindVertexArray(0);
+        }
 
-            const Object crystalObject{
-                {0.0f, 0.0f, 0.05f},
-                {0.10f, time * 0.32f, 0.0f},
-                {1.25f, 1.25f, 1.25f},
-                {1.0f, 1.0f, 1.0f},
-            };
-            drawMesh(program, crystal, crystalObject);
+        // skybox en dernier, profondeur a 1.0 (xyww) donc LEQUAL obligatoire
+        glDepthFunc(GL_LEQUAL);
+        glDisable(GL_CULL_FACE);
+        glUseProgram(skyboxShader.GetProgram());
+        glUniform1i(glGetUniformLocation(skyboxShader.GetProgram(), "uCubemap"), 0);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_CUBE_MAP, cubemap);
+        glBindVertexArray(skyboxVAO);
+        glDrawArrays(GL_TRIANGLES, 0, 36);
+        glBindVertexArray(0);
+        glEnable(GL_CULL_FACE);
+        glDepthFunc(GL_LESS);
 
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
-            glViewport(0, 0, width, height);
-            glDisable(GL_DEPTH_TEST);
-            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-            glClear(GL_COLOR_BUFFER_BIT);
+        // passe 2 : recopie plein ecran dans le backbuffer avec post-traitement
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, width, height);
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        glClear(GL_COLOR_BUFFER_BIT);
 
-            glUseProgram(screenProgram);
-            glUniform1i(glGetUniformLocation(screenProgram, "uPostMode"), state.postMode);
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, sceneFramebuffer.colorTexture);
-            glBindVertexArray(screenQuad.vao);
-            glDrawArrays(GL_TRIANGLES, 0, 6);
+        glUseProgram(screenShader.GetProgram());
+        glUniform1i(glGetUniformLocation(screenShader.GetProgram(), "uSceneTexture"), 0);
+        glUniform1i(glGetUniformLocation(screenShader.GetProgram(), "uPostMode"), g_PostMode);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, sceneFB.colorTexture);
+        glBindVertexArray(quadVAO);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        glBindVertexArray(0);
 
-            glfwSwapBuffers(window);
-            glfwPollEvents();
+        ImGui::Render();
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
-            if (smokeTest) {
-                break;
-            }
-        } while (!glfwWindowShouldClose(window));
+        glDepthMask(GL_TRUE);
 
-        destroyFramebuffer(sceneFramebuffer);
-        destroyScreenQuad(screenQuad);
-        destroyMesh(crystal);
-        destroyMesh(cube);
-        glDeleteBuffers(1, &cameraUbo);
-        glDeleteProgram(screenProgram);
-        glDeleteProgram(program);
-        glfwDestroyWindow(window);
-        glfwTerminate();
-        return 0;
-    } catch (const std::exception& exception) {
-        std::cerr << "Error: " << exception.what() << '\n';
-        glfwTerminate();
-        return 1;
+        if (glfwGetKey(window, GLFW_KEY_F2) == GLFW_PRESS) {
+            SaveScreenshotBMP("capture.bmp", width, height);
+        }
+
+        glfwSwapBuffers(window);
+        glfwPollEvents();
     }
+
+    ImGui_ImplOpenGL3_Shutdown();
+    ImGui_ImplGlfw_Shutdown();
+    ImGui::DestroyContext();
+
+    glDeleteBuffers(1, &cameraUBO);
+    glDeleteTextures(1, &proceduralTexture);
+    glDeleteBuffers(1, &instanceVBO);
+    instancedShader.Destroy();
+    glDeleteFramebuffers(1, &sceneFB.fbo);
+    glDeleteTextures(1, &sceneFB.colorTexture);
+    glDeleteTextures(1, &sceneFB.depthTexture);
+    glDeleteBuffers(1, &quadVBO);
+    glDeleteVertexArrays(1, &quadVAO);
+    screenShader.Destroy();
+    glDeleteBuffers(1, &skyboxVBO);
+    glDeleteVertexArrays(1, &skyboxVAO);
+    glDeleteTextures(1, &cubemap);
+    skyboxShader.Destroy();
+    DestroyMesh(crystalMesh);
+    DestroyMesh(cubeMesh);
+    DestroyMesh(dragonMesh);
+    DestroyMesh(groundMesh);
+    sceneShader.Destroy();
+    glfwTerminate();
+    return 0;
 }

@@ -1,8 +1,38 @@
-build/
-out/
+# CMake
+/build/
+/cmake-build-*/
+/CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
+install_manifest.txt
+install_local_manifest.txt
+Makefile
+
+# Build outputs
+*.a
+*.dll
 *.exe
+*.lib
+*.o
 *.obj
+!assets/models/*.obj
 *.pdb
-*.ilk
-*.user
-!assets/**/*.obj
+
+# Local runtime files
+capture.bmp
+imgui.ini
+*.log
+
+# Packaged or generated documents
+*.7z
+*.rar
+*.zip
+*.pdf
+*.docx
+
+# Editors and OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
